@@ -101,15 +101,17 @@ the image holds the per-window percentages.
   headers, they are found from the name of the longest sequence (chr1..chrX,
   SUPER_1..SUPER_Z, OZ287764.1, 1..X). The chosen set is printed;
   `--chrom-regex` overrides it.
-- **Panels on the right:** a pie of genome content by class (grey = not
-  annotated), total Mb per class, and two pies with the composition of the
-  chromosomes and of the unplaced sequence. Plot colours are the GFF/BED class
-  colours with SINE and PLE swapped and RC in yellow; tandem-repeat bins go
-  from very dark red (1-10) through bright red (101-200) to very light red
-  (>3000).
+- **Panels on the right:** a pie of genome content by class (light grey =
+  not annotated) with a table of its largest categories (% and Mb, tandem
+  repeats merged as "TR"); total Mb per class, with tandem repeats as one
+  stacked "TRs" column; and two pies with tables for the chromosomes and for
+  the unplaced sequence. Plot colours are the GFF/BED class colours with SINE
+  and PLE swapped, RC in yellow and DNA in orange (#F28C00); tandem-repeat
+  bins go from very dark red (1-10) through bright red (101-200) to light red
+  (>1000).
 - **Tandem repeats (`-t PREFIX.tandem.bed`, optional):** FasTAN arrays are
-  added as extra categories, one per period bin (1-10 ... >3000 bp), in the
-  same viridis colours as the BED. The bin is read from `period=` in the name
+  added as extra categories, one per period bin of the BED (1-10 ... 401-1000
+  bp), with the BED's two longest bins (1001-3000, >3000) merged into >1000. The bin is read from `period=` in the name
   field, or from the itemRgb colour. Every base is counted once, so a window
   never exceeds 100%: a base in a tandem repeat counts as tandem repeat only,
   even when it is also a TE. Overlapping arrays go to the shorter-period bin;

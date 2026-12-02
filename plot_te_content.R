@@ -23,6 +23,9 @@ get_script_dir <- function() {
   if (length(f) == 0) getwd() else dirname(normalizePath(f))
 }
 PALETTE <- file.path(get_script_dir(), "data", "te_class_colors.tsv")
+# The plot merges FasTAN's two longest period bins (1001-3000, >3000) into >1000
+PLOT_TR_LABELS <- c("1-10", "11-50", "51-100", "101-200", "201-400", "401-1000", ">1000")
+BG_COL <- "#F2F2F2"      # light grey: chromosome bars and pie slices without annotation
 # tandem-repeat period bins and colours are shared with tenote (R/core.R)
 suppressPackageStartupMessages(source(file.path(get_script_dir(), "R", "core.R")))
 
@@ -35,13 +38,14 @@ Usage: plot_te_content.R -a <assembly.fa[.gz]> -g <TEs.gff3> -o <plot.png> [opti
   -o, --out FILE        output image (.png or .pdf); a .windows.tsv is written beside it
   -t, --tandem FILE     optional FasTAN BED (tenote's PREFIX.tandem.bed): tandem
                         repeats are added to the plot, binned by period with the
-                        same bins and colours as the BED (1-10 ... >3000 bp)
+                        same bins as the BED (1-10 ... 401-1000 bp), with the
+                        two longest (1001-3000, >3000) merged into >1000
   -w, --window BP       window size [200000]
       --title STR       plot title [assembly file name]
       --chrom-regex RE  sequences matching RE are chromosomes (overrides the heuristic)
       --exclude LIST    comma-separated classes to ignore
                         [Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT]
-      --width IN        image width in inches [12]
+      --width IN        image width in inches [14]
 
 Chromosome heuristic (when --chrom-regex is not given): first, FASTA headers
 that name a chromosome (NCBI '... chromosome X', ENA '..., chromosome: 1'),
@@ -69,7 +73,7 @@ repeats (short to long period).
 ")
 
 parse_args <- function(a) {
-  o <- list(window = 200000, title = NULL, tandem = NULL, chrom_regex = NULL, width = 12,
+  o <- list(window = 200000, title = NULL, tandem = NULL, chrom_regex = NULL, width = 14,
             exclude = "Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT")
   key <- c("-a" = "assembly", "--assembly" = "assembly", "-g" = "gff", "--gff" = "gff",
            "-o" = "out", "--out" = "out", "-t" = "tandem", "--tandem" = "tandem", "-w" = "window", "--window" = "window",
@@ -82,6 +86,9 @@ parse_args <- function(a) {
     o[[key[[a[i]]]]] <- a[i + 1]; i <- i + 2
   }
   for (r in c("assembly", "gff", "out")) if (is.null(o[[r]])) { usage(); stop("missing --", r) }
+  for (r in c("assembly", "gff", "tandem"))
+    if (!is.null(o[[r]]) && !file.exists(o[[r]]))
+      stop("--", r, " file not found: ", o[[r]], call. = FALSE)
   o$window <- as.numeric(o$window); o$width <- as.numeric(o$width)
   o$exclude <- trimws(strsplit(o$exclude, ",")[[1]])
   if (is.null(o$title)) o$title <- sub("(_genomic)?\\.(fa|fna|fasta)(\\.gz)?$", "", basename(o$assembly))
@@ -199,6 +206,9 @@ read_gff <- function(gff) {
              sep = "\t", header = FALSE, quote = "", select = c(1, 3, 4, 5, 9),
              col.names = c("seq", "type", "start", "end", "attr"),
              colClasses = list(character = c(1, 3, 9), numeric = c(4, 5)))
+  if (nrow(g) == 0)
+    stop("no features in ", gff, " (expected a GFF3 with 9 tab-separated columns,",
+         " or a RepeatMasker .out)", call. = FALSE)
   # class from an attribute, else from the feature type
   # Where the class comes from, first match wins:
   #  1. a class=/Classification= attribute (tenote, EDTA, ...)
@@ -243,9 +253,10 @@ read_tandem <- function(f) {
                                             sub(".*period=([0-9.]+).*", "\\1", nm), NA)))
   b <- tr_bin(per)
   k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS)
+  b[!is.na(b) & b > length(PLOT_TR_LABELS)] <- length(PLOT_TR_LABELS)   # 1001-3000 + >3000 -> >1000
   msg(sprintf("%d tandem repeats; period bin from: name %d, itemRgb %d, unknown %d",
               nrow(t), sum(!is.na(per)), sum(is.na(per) & !is.na(b)), sum(is.na(b))))
-  cls <- ifelse(is.na(b), "TR (no period)", paste("TR", TR_LABELS[b]))
+  cls <- ifelse(is.na(b), "TR (no period)", paste("TR", PLOT_TR_LABELS[b]))
   data.table(seq = as.character(t[[1]]), start = as.numeric(t[[2]]), end = as.numeric(t[[3]]), class = cls)
 }
 
@@ -314,7 +325,7 @@ main <- function() {
                 "Unknown", "Other", "Satellite", "Simple_repeat", "Low_complexity")
   classes <- intersect(te_order, unique(iv$class))
   classes <- c(classes, setdiff(intersect(te_classes, unique(iv$class)), classes))
-  tr_levels <- intersect(c(paste("TR", TR_LABELS), "TR (no period)"), unique(iv$class))
+  tr_levels <- intersect(c(paste("TR", PLOT_TR_LABELS), "TR (no period)"), unique(iv$class))
   classes <- c(classes, tr_levels)
   # one category per base: tandem repeats first (shorter period first), then TE classes
   prio <- c(tr_levels, setdiff(classes, tr_levels))
@@ -356,15 +367,17 @@ main <- function() {
 
   pal <- fread(PALETTE)
   # plot palette: the TE class colours of the GFF/BED, with SINE and PLE
-  # swapped and RC in yellow; tandem-repeat bins in reds, from very dark
+  # swapped, RC in yellow and DNA in a yellower orange (away from the reds); tandem-repeat bins in reds, from very dark
   # (short periods) through bright red (101-200) to very light (>3000)
   pal[class == "SINE", color := "#ACD8E5"]
   pal[class == "PLE", color := "#9F1FF0"]
-  pal[class == "RC", color := "#F2C200"]
+  pal[class == "RC", color := "#F5D000"]
+  pal[class == "DNA", color := "#F28C00"]
   cols <- pal$color[match(classes, pal$class)]
-  trc <- c(colorRampPalette(c("#4A0008", "#E3000F"), space = "Lab")(4),
-           colorRampPalette(c("#E3000F", "#FFDCDC"), space = "Lab")(5)[-1])
-  k <- match(classes, paste("TR", TR_LABELS))
+  # (the light half keeps a red hue, so it does not drift towards DNA's orange)
+  trc <- c("#4A0008", "#79000E", "#AC0010", "#E3000F",     # 1-10 ... 101-200
+           "#CD545B", "#E4868A", "#F2BDC0")                # 201-400, 401-1000, >1000
+  k <- match(classes, paste("TR", PLOT_TR_LABELS))
   cols[!is.na(k)] <- trc[k[!is.na(k)]]
   cols[is.na(cols)] <- "#888888"
   names(cols) <- classes
@@ -394,7 +407,7 @@ main <- function() {
             ymax = yrow[row] - H / 2 + top / 100 * H)]
   p_karyo <- ggplot() +
     geom_rect(data = bars, aes(xmin = 0, xmax = len / 1e6, ymin = y - H / 2, ymax = y + H / 2),
-              fill = "#EDEDED", colour = NA) +
+              fill = BG_COL, colour = NA) +
     geom_rect(data = wc, aes(xmin = wstart / 1e6, xmax = wend / 1e6, ymin = ymin, ymax = ymax,
                              fill = class), colour = NA) +
     scale_fill_manual(values = cols, breaks = classes, name = if (length(tr_levels)) "Class" else "TE class",
@@ -430,19 +443,23 @@ main <- function() {
           plot.title = element_text(face = "bold", hjust = 0.5, size = 10),
           panel.grid.major.x = element_blank())
   # pies: slices in legend order, clockwise from 12 o'clock, plus the
-  # non-annotated rest in light grey; slices >= 6% are labelled
-  NA_COL <- "#E9E9E9"
+  # non-annotated rest in light grey; slices >= 6% are labelled.  Beside each
+  # pie, the values of its largest categories (all tandem repeats as one "TR").
+  NA_COL <- BG_COL
   pie_cols <- c(cols, "Not annotated" = NA_COL)
-  make_pie <- function(bp, total, title, text_size = 2.6) {
-    d <- data.table(class = names(bp), pct = 100 * as.numeric(bp) / total)[pct > 0]
-    d <- rbind(d, data.table(class = "Not annotated", pct = max(0, 100 - sum(d$pct))))
+  TR_SWATCH <- "#E3000F"
+  make_pie <- function(bp, total, title, text_size = 2.6, n_top = 8) {
+    d <- data.table(class = names(bp), bp = as.numeric(bp))[bp > 0]
+    d[, pct := 100 * bp / total]
+    d <- rbind(d, data.table(class = "Not annotated", bp = max(0, total - sum(d$bp)),
+                             pct = max(0, 100 - sum(d$pct))))
     d[, class := factor(class, levels = c(classes, "Not annotated"))]
     setorder(d, class)
-    d[, `:=`(ymax = cumsum(pct), ymin = cumsum(pct) - pct)]
+    d[, `:=`(ymax = pmin(100, cumsum(pct)), ymin = pmin(100, cumsum(pct) - pct))]
     d[, mid := (ymin + ymax) / 2]
     d[, lab := ifelse(pct >= 6, sprintf("%.0f%%", pct), "")]
     d[, ink := ifelse(class %in% c("Not annotated", "Unknown") | pct < 6, "grey20", "white")]
-    ggplot(d) +
+    pie <- ggplot(d) +
       geom_rect(aes(xmin = 0, xmax = 1, ymin = ymin, ymax = ymax, fill = class),
                 colour = "white", linewidth = 0.3, show.legend = FALSE) +
       geom_text(aes(x = 0.62, y = mid, label = lab), size = text_size, fontface = "bold",
@@ -451,31 +468,62 @@ main <- function() {
       scale_y_continuous(limits = c(0, 100), expand = c(0, 0)) +
       scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
       scale_fill_manual(values = pie_cols) +
-      labs(title = title, x = NULL, y = NULL) +
-      theme_void(base_size = 10) +
-      theme(plot.title = element_text(face = "bold", hjust = 0.5, size = 9),
-            plot.margin = margin(4, 4, 4, 4))
+      theme_void(base_size = 10) + theme(plot.margin = margin(2, 2, 2, 2))
+    # value table: top categories by size, tandem repeats merged, then the rest
+    v <- d[class != "Not annotated", .(bp = sum(bp), pct = sum(pct)),
+           by = .(cat = ifelse(class %in% tr_levels, "TR", as.character(class)))]
+    setorder(v, -bp)
+    v <- head(v, n_top)
+    v <- rbind(v, d[class == "Not annotated", .(cat = "None", bp, pct)])
+    v[, col := ifelse(cat == "TR", TR_SWATCH, ifelse(cat == "None", NA_COL, pie_cols[cat]))]
+    v[, y := -seq_len(.N)]
+    fmt_mb <- function(b) ifelse(b >= 1e8, sprintf("%.0f", b / 1e6),
+                          ifelse(b >= 1e6, sprintf("%.1f", b / 1e6), sprintf("%.2f", b / 1e6)))
+    ts <- text_size * 1.3
+    tab <- ggplot(v) +
+      geom_point(aes(x = 0, y = y), shape = 22, size = 2.8, fill = v$col, colour = "grey55", stroke = 0.2) +
+      geom_text(aes(x = 0.1, y = y, label = cat), hjust = 0, size = ts) +
+      geom_text(aes(x = 1.04, y = y, label = ifelse(pct < 0.05, "<0.1%", sprintf("%.1f%%", pct))),
+                hjust = 1, size = ts) +
+      geom_text(aes(x = 1.46, y = y, label = fmt_mb(bp)), hjust = 1, size = ts, colour = "grey30") +
+      annotate("text", x = c(1.04, 1.46), y = 0, label = c("%", "Mb"), hjust = 1, size = ts,
+               fontface = "bold", colour = "grey30") +
+      scale_x_continuous(limits = c(-0.08, 1.48), expand = c(0, 0)) +
+      # same row spacing in every table (room for n_top + 1 rows), centred vertically
+      scale_y_continuous(limits = c(-(nrow(v) + 0.6), 0.6) +
+                           c(-1, 1) * max(0, n_top + 1 - nrow(v)) / 2, expand = c(0, 0)) +
+      theme_void(base_size = 10) + theme(plot.margin = margin(2, 2, 2, 2))
+    wrap_elements(full = (pie | tab) + plot_layout(widths = c(1, 1.05))) +
+      labs(title = title) +
+      theme(plot.title = element_text(face = "bold", hjust = 0.5, size = 9,
+                                      margin = margin(0, 0, 4, 0)))
   }
   bp_all <- setNames(st$mb * 1e6, as.character(st$class))
-  p1 <- make_pie(bp_all, genome_len, paste0(pct_title, "\n(grey: not annotated)"), 3)
-  p2 <- ggplot(st, aes(class, mb, fill = class)) + geom_col(width = 0.7, show.legend = FALSE) +
-    scale_fill_manual(values = cols) + scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  p1 <- make_pie(bp_all, genome_len, paste0(pct_title, "; grey/None: not annotated"), 2.6)
+  # one column per TE class, and a single stacked column for all tandem repeats
+  st[, col := factor(ifelse(class %in% tr_levels, "TRs", as.character(class)),
+                     levels = c(setdiff(classes, tr_levels), if (length(tr_levels)) "TRs"))]
+  p2 <- ggplot(st, aes(col, mb, fill = class)) +
+    geom_col(width = 0.7, show.legend = FALSE, position = position_stack(reverse = TRUE)) +
+    geom_text(data = st[, .(mb = sum(mb)), by = col], aes(col, mb, label = sprintf("%.2f", mb)),
+              inherit.aes = FALSE, vjust = -0.4, size = 2.7, colour = "grey20") +
+    scale_fill_manual(values = cols) + scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
     labs(title = "Total bases", x = NULL, y = "Mb") + bar_theme
   chr_len <- genome_len - unpl_len
   bp_chr <- iv[row != "Unplaced", .(bp = sum(as.numeric(end - start))), by = class]
   bp_unp <- iv[row == "Unplaced", .(bp = sum(as.numeric(end - start))), by = class]
   p3a <- make_pie(setNames(bp_chr$bp, bp_chr$class), chr_len,
-                  sprintf("Chromosomes\n%s Mb", format(round(chr_len / 1e6, 1), big.mark = ",")), 2.3)
+                  sprintf("Chromosomes, %s Mb", format(round(chr_len / 1e6, 1), big.mark = ",")), 2.4)
   p3 <- if (unpl_len > 0) {
     p3b <- make_pie(setNames(bp_unp$bp, bp_unp$class), unpl_len,
-                    sprintf("Unplaced\n%s Mb (%.1f%%)",
-                            format(round(unpl_len / 1e6, 1), big.mark = ","), 100 * unpl_len / genome_len), 2.3)
+                    sprintf("Unplaced, %s Mb (%.1f%%)",
+                            format(round(unpl_len / 1e6, 1), big.mark = ","), 100 * unpl_len / genome_len), 2.4)
     p3a | p3b
   } else p3a + labs(subtitle = "(no unplaced sequence)")
 
-  right <- (p1 / p2 / p3) + plot_layout(heights = c(1.25, 1, 1))
-  plot <- (p_karyo + right) + plot_layout(widths = c(2.2, 1), guides = "collect") &
-    theme(legend.position = "bottom", legend.title = element_text(face = "bold"))
+  right <- (p1 / p2 / p3) + plot_layout(heights = c(1.1, 0.9, 1))
+  p_karyo <- p_karyo + theme(legend.position = "bottom", legend.title = element_text(face = "bold"))
+  plot <- (p_karyo | right) + plot_layout(widths = c(1.9, 1.3))
   height <- max(6, min(5 + 0.3 * nr, 30))
   ggsave(o$out, plot, width = o$width, height = height, units = "in", dpi = 300, bg = "white",
          limitsize = FALSE)
