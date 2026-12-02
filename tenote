@@ -1,0 +1,473 @@
+#!/usr/bin/env Rscript
+# tenote -- fast TE annotation with FasTAN (tandem repeats) + FastGA
+#                (library-based TE annotation), RepeatMasker-like outputs.
+#
+# Outputs (prefix = -o):
+#   <prefix>.tandem.bed  FasTAN tandem repeats, BED9, itemRgb by period bin
+#   <prefix>.te.tsv      RepeatMasker .out-like table (forward coordinates,
+#                        strand column, in_tandem_repeat column)
+#   <prefix>.te.bed      TE annotation, BED9, itemRgb by TE class
+#   <prefix>.te.gff3     TE annotation, GFF3 (Target, class, color attributes)
+#   <prefix>.summary.tsv bp / counts per TE class and per tandem-repeat bin
+
+suppressPackageStartupMessages({ library(data.table); library(parallel) })
+
+get_script_dir <- function() {
+  a <- commandArgs(FALSE)
+  f <- sub("^--file=", "", a[grep("^--file=", a)])
+  if (length(f) == 0) return(getwd())
+  dirname(normalizePath(f))
+}
+SCRIPT_DIR <- get_script_dir()
+source(file.path(SCRIPT_DIR, "R", "core.R"))
+WINDOW_BYTES <- as.numeric(Sys.getenv("TENOTE_WINDOW_BYTES", "3e8"))
+AWK_TRIM <- file.path(SCRIPT_DIR, "R", "trim_paf.awk")
+AWK_FILTER <- file.path(SCRIPT_DIR, "R", "filter_aln.awk")
+PALETTE  <- file.path(SCRIPT_DIR, "data", "te_class_colors.tsv")
+
+usage <- function() {
+  cat("
+Usage: tenote -g <genome.fa[.gz]> -l <TE_library.fa[.gz]> -o <out_prefix> [options]
+
+Required
+  -g, --genome FILE        genome assembly (FASTA, may be gzipped)
+  -l, --library FILE       TE library (FASTA; headers name#Class/Family)
+  -o, --out PREFIX         output prefix
+
+Performance
+  -t, --threads INT        total threads [8]
+  -j, --jobs INT           genome chunks processed concurrently [1]
+                           (each job gets threads/jobs FastGA/FasTAN threads)
+      --chunk-size BP      split the genome into chunks of whole sequences of
+                           about this size; 0 = no split [0]. Finished chunks are
+                           skipped when the command is re-run (restartable).
+      --workdir DIR        working directory [<out_prefix>.work]
+      --keep               keep the working directory
+
+Search (FastGA runs with its own default settings, -i.7 -l100 -c85 -s1000,
+        except -f, which is set from the library; these options override them)
+      --direction D        genome-lib (genome = FastGA source1, default) or
+                           lib-genome (library = source1)
+      --min-identity F     FastGA -i, minimum alignment similarity
+      --min-aln-len INT    FastGA -l, minimum alignment length
+      --min-chain INT      FastGA -c, minimum seed chain coverage
+      --chain-break INT    FastGA -s, seed chain break threshold
+      --seed-freq INT|auto FastGA -f, adaptive seed frequency cutoff [auto]:
+                           the 25-mer copy count exceeded by only 0.1% of
+                           library positions, clamped to 10..1000 (FastGA's
+                           own default is 10). With --direction lib-genome,
+                           auto means FastGA's default.
+      --fastga-extra STR   extra arguments passed verbatim to FastGA
+
+Post-processing
+      --scoring M,X,O,E    local re-scoring: match, mismatch, gap open, gap
+                           extend penalties [2,3,5,2]
+      --min-score INT      minimum local alignment score [50]
+      --min-frag INT       minimum length of a hit after overlap resolution [20]
+      --chain-gap BP       max gap between collinear pieces of one TE copy that
+                           are given a common ID and chain score [500]
+      --chain-indel BP     max difference between genome and TE gap when
+                           linking pieces [300]
+
+")
+}
+
+parse_args <- function(a) {
+  o <- list(threads = 8L, jobs = 1L, chunk_size = 0, direction = "genome-lib",
+            min_identity = NA, min_aln_len = NA, min_chain = NA,
+            chain_break = NA, seed_freq = "auto",
+            fastga_extra = "", scoring = "2,3,5,2", min_score = 50,
+            chain_gap = 500L, chain_indel = 300L,
+            min_frag = 20L, keep = FALSE, workdir = NULL)
+  key <- c("-g" = "genome", "--genome" = "genome", "-l" = "library",
+           "--library" = "library", "-o" = "out", "--out" = "out",
+           "-t" = "threads", "--threads" = "threads", "-j" = "jobs",
+           "--jobs" = "jobs", "--chunk-size" = "chunk_size",
+           "--workdir" = "workdir", "--direction" = "direction",
+           "--min-identity" = "min_identity", "--min-aln-len" = "min_aln_len",
+           "--min-chain" = "min_chain", "--chain-break" = "chain_break",
+           "--seed-freq" = "seed_freq", "--fastga-extra" = "fastga_extra",
+           "--scoring" = "scoring", "--min-score" = "min_score",
+           "--min-frag" = "min_frag", "--chain-gap" = "chain_gap",
+           "--chain-indel" = "chain_indel")
+  flags <- c("--keep" = "keep")
+  i <- 1
+  while (i <= length(a)) {
+    k <- a[i]
+    if (k %in% c("-h", "--help")) { usage(); quit(status = 0) }
+    if (k %in% names(flags)) { o[[flags[[k]]]] <- TRUE; i <- i + 1; next }
+    if (!k %in% names(key) || i == length(a)) { usage(); stop("bad or incomplete argument: ", k) }
+    o[[key[[k]]]] <- a[i + 1]; i <- i + 2
+  }
+  for (r in c("genome", "library", "out"))
+    if (is.null(o[[r]])) { usage(); stop("missing required argument --", r) }
+  for (n in c("threads", "jobs", "min_aln_len", "min_chain", "chain_break",
+              "min_frag", "chain_gap", "chain_indel")) o[[n]] <- as.integer(o[[n]])
+  if (!identical(o$seed_freq, "auto")) o$seed_freq <- as.integer(o$seed_freq)
+  for (n in c("chunk_size", "min_identity", "min_score")) o[[n]] <- as.numeric(o[[n]])
+  if (!o$direction %in% c("genome-lib", "lib-genome")) stop("--direction must be genome-lib or lib-genome")
+  sc <- as.numeric(strsplit(o$scoring, ",")[[1]])
+  if (length(sc) != 4) stop("--scoring needs 4 comma separated numbers")
+  o$scoring_v <- c(MA = sc[1], MI = sc[2], GO = sc[3], GE = sc[4])
+  o$genome <- normalizePath(o$genome, mustWork = TRUE)
+  o$library <- normalizePath(o$library, mustWork = TRUE)
+  if (is.null(o$workdir)) o$workdir <- paste0(o$out, ".work")
+  o
+}
+
+check_tools <- function() {
+  need <- c("FastGA", "FasTAN", "FAtoGDB", "GIXmake", "ALNtoPAF", "ONEview", "awk")
+  miss <- need[Sys.which(need) == ""]
+  if (length(miss)) stop("not found in PATH: ", paste(miss, collapse = ", "))
+}
+
+# split a FASTA into chunks of whole sequences (~chunk_size bp each)
+split_genome <- function(genome, wd, chunk_size) {
+  cdir <- file.path(wd, "chunks"); dir.create(cdir, showWarnings = FALSE)
+  manifest <- file.path(cdir, "manifest.txt")
+  if (file.exists(manifest)) return(readLines(manifest))
+  cat_cmd <- if (grepl("\\.gz$", genome)) "gzip -dc" else "cat"
+  if (chunk_size <= 0) {
+    f <- file.path(cdir, "chunk_0001.fa")
+    run_cmd("sh", c("-c", sprintf("%s %s > %s", cat_cmd, shQuote(genome), shQuote(f))))
+  } else {
+    awk <- sprintf(paste0(
+      "awk -v D=%s -v S=%.0f 'BEGIN{n=0; len=S+1}",
+      " /^>/{ if (len >= S) { if (n) close(f); n++; f=sprintf(\"%%s/chunk_%%04d.fa\", D, n); len=0 } }",
+      " !/^>/{ len += length($0) } { print > f }'"), shQuote(cdir), chunk_size)
+    run_cmd("sh", c("-c", sprintf("%s %s | %s", cat_cmd, shQuote(genome), awk)))
+  }
+  ch <- sort(list.files(cdir, pattern = "^chunk_[0-9]+\\.fa$", full.names = TRUE))
+  writeLines(ch, manifest)
+  ch
+}
+
+# A work directory is reused to restart an interrupted run.  Refuse to reuse
+# one made with other inputs, options or FastGA binaries, so that cached
+# indexes, the cached -f and finished chunks can never be mixed across runs.
+check_workdir <- function(o) {
+  fp_file <- file.path(o$workdir, "run_fingerprint.txt")
+  finfo <- function(f) { i <- file.info(f); sprintf("%s|%.0f|%s", f, i$size, format(i$mtime)) }
+  bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF"))
+  keep <- setdiff(names(o), c("threads", "jobs", "keep", "workdir", "out"))
+  opts <- vapply(keep, function(n) paste(format(o[[n]]), collapse = ","), "")
+  fp <- c(paste("genome", finfo(o$genome)), paste("library", finfo(o$library)),
+          paste("bin", vapply(bins, finfo, "")), paste("opt", keep, opts))
+  if (file.exists(fp_file)) {
+    old <- readLines(fp_file)
+    if (!identical(old, fp)) {
+      stop("work directory ", o$workdir, " belongs to a run with different inputs,",
+           " options or binaries:\n  was: ", paste(setdiff(old, fp), collapse = "\n       "),
+           "\n  now: ", paste(setdiff(fp, old), collapse = "\n       "),
+           "\n  Delete it, or use another -o / --workdir.  If only the binaries' paths or",
+           " dates changed (same FastGA/FasTAN version), delete ", fp_file,
+           " to reuse the finished steps.", call. = FALSE)
+    }
+  } else writeLines(fp, fp_file)
+}
+
+prepare_library <- function(lib, wd) {
+  ldir <- file.path(wd, "library"); dir.create(ldir, showWarnings = FALSE)
+  gdb <- file.path(ldir, "TElib.1gdb")
+  if (!file.exists(file.path(ldir, "TElib.gix"))) {
+    fa <- file.path(ldir, "TElib.fa")
+    cat_cmd <- if (grepl("\\.gz$", lib)) "gzip -dc" else "cat"
+    # Keep the full header token (name#Class/Family); drop descriptions.
+    # FAtoGDB splits a sequence into separate contigs at every N, even a single
+    # one, and FastGA alignments cannot cross such a split; it reads all other
+    # IUPAC codes as A.  Consensi often carry such codes at ambiguous
+    # positions, so each is replaced by one of the bases it stands for
+    # (R -> A or G, N -> any), drawn from a fixed-seed linear congruential
+    # generator (exact in double precision, so identical in every awk; mawk
+    # ignores srand seeds).  Lengths, and so all TE coordinates, are unchanged.
+    awk_iupac <- paste0(
+      "awk 'BEGIN{x = 20261201; split(\"R:AG Y:CT S:CG W:AT K:GT M:AC B:CGT D:AGT H:ACT V:ACG N:ACGT\", p, \" \");",
+      " for (i in p) { split(p[i], q, \":\"); m[q[1]] = q[2]; m[tolower(q[1])] = tolower(q[2]) } }",
+      " /^>/{print $1; next}",
+      " { if ($0 !~ /[^ACGTacgt]/) { print; next } o = \"\";",
+      " for (i = 1; i <= length($0); i++) { c = substr($0, i, 1);",
+      " if (c in m) { x = (x * 69069 + 1) % 4294967296;",
+      " c = substr(m[c], int(x / 4294967296 * length(m[c])) + 1, 1); n++ } o = o c }",
+      " print o } END { print n+0 > \"/dev/stderr\" }'")
+    cnt_file <- file.path(ldir, "ambiguous_replaced.txt")
+    run_cmd("sh", c("-c", sprintf("%s %s | %s > %s 2> %s", cat_cmd, shQuote(lib), awk_iupac,
+                                  shQuote(fa), shQuote(cnt_file))))
+    nN <- as.numeric(readLines(cnt_file))
+    if (nN > 0) msg("library: replaced ", nN, " ambiguous bases (N, R, Y, ...) by bases they stand for")
+    run_cmd("FAtoGDB", c(fa, gdb), stdout = FALSE)
+    run_cmd("GIXmake", c("-T1", gdb), stdout = FALSE, stderr = FALSE, wd = ldir)
+  }
+  gdb
+}
+
+process_chunk <- function(fa, o, lib_gdb, threads) {
+  base <- sub("\\.fa$", "", fa)
+  done <- paste0(base, ".done.rds")
+  if (file.exists(done)) { msg("skip finished ", basename(base)); return(done) }
+  t0 <- Sys.time(); cdir <- dirname(fa)
+  gdb <- paste0(base, ".1gdb")
+  step <- function(what) msg(basename(base), ": ", what)
+  # Each finished step leaves a marker (.ok), so a rerun of an interrupted
+  # chunk resumes after the last finished step.
+  ok_tan <- paste0(base, ".tan.ok"); ok_aln <- paste0(base, ".1aln.ok")
+  ok_paf <- paste0(base, ".paf.ok"); ok_trim <- paste0(base, ".trim.ok")
+  have <- function(marker, f) file.exists(marker) && file.exists(f)
+  run_cmd("FAtoGDB", c(fa, gdb), stdout = FALSE)
+  # 1. tandem repeats
+  if (have(ok_tan, paste0(base, ".tan.1ano"))) {
+    step("FasTAN already done, reusing it")
+  } else {
+    step(sprintf("FasTAN tandem repeats (%d threads)", threads))
+    run_retry("FasTAN", function(t) c(sprintf("-T%d", t), "-m", paste0("-o", base, ".tan"), gdb),
+              threads, stdout = FALSE, stderr = paste0(base, ".fastan.log"),
+              label = paste0(basename(base), ": FasTAN"))
+    file.create(ok_tan)
+  }
+  tr <- read_fastan(paste0(base, ".tan.1ano"))
+  # 2. TE search
+  paf <- paste0(base, ".paf")
+  aln <- paste0(base, ".1aln")
+  ga_opts <- c(paste0("-P", cdir), paste0("-1:", aln))
+  # FastGA's own defaults unless the user overrides them
+  if (!is.na(o$min_identity)) ga_opts <- c(ga_opts, sprintf("-i%.3f", o$min_identity))
+  if (!is.na(o$min_aln_len))  ga_opts <- c(ga_opts, sprintf("-l%d", o$min_aln_len))
+  if (!is.na(o$min_chain))    ga_opts <- c(ga_opts, sprintf("-c%d", o$min_chain))
+  if (!is.na(o$chain_break))  ga_opts <- c(ga_opts, sprintf("-s%d", o$chain_break))
+  if (!is.na(o$seed_freq))    ga_opts <- c(ga_opts, sprintf("-f%d", o$seed_freq))
+  if (nzchar(o$fastga_extra)) ga_opts <- c(ga_opts, strsplit(o$fastga_extra, " +")[[1]])
+  # Build the indexes ourselves and hand FastGA the .gix files: given a .1gdb,
+  # FastGA re-indexes it on every call (and concurrent chunks would race on
+  # rebuilding the shared library index).
+  trimmed <- paste0(base, ".trim.tsv")
+  fast_trim <- nzchar(Sys.which("tenote_trimpaf"))
+  skip_search <- have(ok_aln, aln) || have(ok_paf, paf) || have(ok_trim, trimmed)
+  if (skip_search) {
+    step("FastGA search already done, reusing it")
+  } else {
+  step(sprintf("GIXmake genome index (%d threads)", threads))
+  run_retry("GIXmake", function(t) c(sprintf("-T%d", t), paste0("-P", cdir), gdb),
+            threads, stdout = FALSE, stderr = paste0(base, ".gixmake.log"),
+            label = paste0(basename(base), ": GIXmake"))
+  gen_gix <- paste0(base, ".gix")
+  lib_gix <- sub("\\.1gdb$", ".gix", lib_gdb)
+  srcs <- if (o$direction == "genome-lib") c(gen_gix, lib_gix) else c(lib_gix, gen_gix)
+  step(sprintf("FastGA search, -f %s (%d threads)", ifelse(is.na(o$seed_freq), "default", o$seed_freq), threads))
+  run_retry("FastGA", function(t) c(sprintf("-T%d", t), ga_opts, srcs), threads,
+            stdout = FALSE, stderr = paste0(base, ".fastga.log"),
+            label = paste0(basename(base), ": FastGA"))
+  file.create(ok_aln)
+  }
+  # FastGA writes alignments (.1aln); ALNtoPAF -x adds exact CIGAR strings.
+  # FastGA occasionally emits an alignment running past the end of a contig,
+  # and ALNtoPAF then stops ("Subrange ... out of bounds").  In that case such
+  # records are removed (tenote_alnfilter, or R/filter_aln.awk) and the conversion is repeated.
+  conv_log <- paste0(base, ".alntopaf.log")
+  # ALNtoPAF -> PAF.  With tenote_trimpaf the PAF (CIGAR strings; ~15x the
+  # genome size) is trimmed as it streams out of ALNtoPAF and never stored.
+  convert <- function(a) {
+    if (fast_trim) {
+      st <- paste0(base, ".alntopaf.status")
+      cmd <- sprintf("{ ALNtoPAF -x -T%d %s 2> %s; echo $? > %s; } | tenote_trimpaf %s > %s",
+                     threads, shQuote(a), shQuote(conv_log), shQuote(st),
+                     paste(trim_args, collapse = " "), shQuote(trimmed))
+      rc <- system(cmd)
+      ast <- suppressWarnings(as.integer(readLines(st, warn = FALSE)))
+      unlink(st)
+      if (length(ast) != 1 || is.na(ast) || ast != 0) {
+        msg(basename(base), ": command failed (exit ", ast, "): ALNtoPAF -x -T", threads, " ", a)
+        msg("  last lines of ", conv_log, ":")
+        msg(paste0("    ", tail(readLines(conv_log, warn = FALSE), 15), collapse = "\n"))
+        return(FALSE)
+      }
+      if (rc != 0) stop("tenote_trimpaf failed on the output of ALNtoPAF")
+      return(TRUE)
+    }
+    tryCatch({ run_cmd("ALNtoPAF", c("-x", sprintf("-T%d", threads), a),
+                       stdout = paf, stderr = conv_log); TRUE },
+             error = function(e) { msg(basename(base), ": ", conditionMessage(e)); FALSE })
+  }
+  sc <- o$scoring_v
+  trim_args <- c("-m", sc[["MA"]], "-x", sc[["MI"]], "-o", sc[["GO"]], "-e", sc[["GE"]],
+                 "-s", o$min_score, "-l", o$min_frag)
+  if (have(ok_trim, trimmed) || have(ok_paf, paf)) {
+    ok <- TRUE
+    if (!have(ok_trim, trimmed)) step("ALNtoPAF already done, reusing the PAF")
+  } else {
+    step(sprintf("ALNtoPAF alignment details (%d threads)%s", threads,
+                 if (fast_trim) ", trimmed on the fly by tenote_trimpaf" else ""))
+    ok <- convert(aln)
+  }
+  if (!ok) {
+    msg(basename(base), ": removing alignments with out-of-range coordinates and retrying ALNtoPAF")
+    aln2 <- paste0(base, ".filtered.1aln")
+    flog <- paste0(base, ".filter.log")
+    if (nzchar(Sys.which("tenote_alnfilter"))) {
+      # fast path: binary to binary with ONElib (built by install_deps.sh)
+      run_cmd("tenote_alnfilter", c(aln, aln2), stderr = flog)
+    } else {
+      # slow path: ASCII round trip with ONEview + awk (several times slower)
+      msg(basename(base), ": tenote_alnfilter not on PATH; using the slower ONEview + awk filter")
+      txt <- paste0(base, ".aln.txt"); txt2 <- paste0(base, ".alnf.txt")
+      run_cmd("ONEview", c("-o", txt, aln))
+      run_cmd("awk", c("-f", AWK_FILTER, txt), stdout = txt2, stderr = flog)
+      run_cmd("ONEview", c("-b", "-o", aln2, txt2))
+      unlink(c(txt, txt2))
+    }
+    msg(basename(base), ": ", tail(readLines(flog), 1))
+    if (!convert(aln2)) stop("ALNtoPAF failed again after filtering; see ", conv_log)
+    unlink(aln2)
+  }
+  if (!have(ok_trim, trimmed) && !have(ok_paf, paf))
+    file.create(if (fast_trim) ok_trim else ok_paf)
+  unlink(c(aln, ok_aln))
+  if (fast_trim && !have(ok_trim, trimmed) && have(ok_paf, paf)) {
+    # a PAF left by an earlier run (awk trimming): trim it with the C version
+    step(sprintf("re-scoring and trimming %.0f MB of alignments with tenote_trimpaf", file.size(paf) / 1e6))
+    unlink(Sys.glob(paste0(paf, ".part*")))
+    run_cmd("tenote_trimpaf", c(trim_args, paf), stdout = trimmed)
+    file.create(ok_trim)
+    unlink(c(paf, ok_paf))
+  }
+  annotate <- function(h) {
+    h <- chain_hits(h, max_gap = o$chain_gap, max_overlap = 100, max_indel = o$chain_indel)
+    h <- add_aln_stats(h)
+    h <- resolve_overlaps(h, o$min_frag)
+    h <- merge_adjacent(h)
+    flag_tr_contained(h, tr)
+  }
+  gq <- o$direction == "genome-lib"
+  seqlen <- fread(cmd = sprintf("awk '/^>/{if(n) print n\"\\t\"l; n=substr($1,2); l=0; next}{l+=length($0)} END{if(n) print n\"\\t\"l}' %s",
+                                shQuote(fa)), header = FALSE, col.names = c("chrom", "len"),
+                  colClasses = c("character", "numeric"))
+  if (have(ok_trim, trimmed)) {
+    h <- process_trimmed(trimmed, seqlen, annotate, gq, threads,
+                         margin = max(o$chain_gap, 100) + 1, step = step)
+  } else {
+    msg(basename(base), ": tenote_trimpaf not on PATH; trimming with awk (much slower; run install_deps.sh)")
+    step(sprintf("re-scoring and trimming %.0f MB of alignments (%d parallel parts)",
+                 file.size(paf) / 1e6, threads))
+    h <- read_fastga_paf(paf, genome_is_query = (o$direction == "genome-lib"),
+                         awk_script = AWK_TRIM, scoring = o$scoring_v,
+                         min_score = o$min_score, min_len = o$min_frag, threads = threads)
+    step(sprintf("chaining and resolving overlaps of %d hits (single-threaded R)", nrow(h)))
+    h <- annotate(h)
+  }
+  saveRDS(list(tr = tr, te = h, seqlen = seqlen), done)
+  # remove bulky intermediates of this chunk
+  if (!o$keep) unlink(c(paf, trimmed, paste0(base, c(".gix", ".1gdb", ".tan.1ano", ".tan.ok", ".paf.ok", ".trim.ok")), fa))
+  if (!o$keep) run_cmd("sh", c("-c", sprintf("rm -f %s/.%s.*", shQuote(cdir), basename(base))))
+  msg(sprintf("%s: %d tandem repeats, %d TE hits (%.1f min)", basename(base), nrow(tr),
+              nrow(h), as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+  done
+}
+
+write_summary <- function(te, tr, seqlen, file) {
+  gsize <- sum(seqlen$len)
+  u <- function(x) {
+    if (nrow(x) == 0) return(0)
+    x <- x[, .(chrom, qs, qe)]; setorder(x, chrom, qs, qe)
+    x[, g := cumsum(c(1, qs[-1] > cummax(qe)[-.N])), by = chrom]
+    sum(as.numeric(x[, .(l = max(qe) - min(qs)), by = .(chrom, g)]$l))
+  }
+  te_cls <- te[, .(elements = uniqueN(id), fragments = .N,
+                   bp = sum(as.numeric(qe - qs))), keyby = .(category = te_class)]
+  te_cls[, percent := round(100 * bp / gsize, 3)]
+  te_tot <- data.table(category = "TOTAL_TE (union)", elements = uniqueN(te$id),
+                       fragments = nrow(te), bp = u(te), percent = round(100 * u(te) / gsize, 3))
+  te_in <- data.table(category = "TE fragments contained in a tandem repeat",
+                      elements = NA, fragments = sum(te$in_tandem != "."),
+                      bp = sum(as.numeric(te[in_tandem != ".", qe - qs])), percent = NA)
+  trb <- tr[, .(elements = .N, fragments = .N, bp = sum(as.numeric(end - start))),
+            keyby = .(b = tr_bin(period))]
+  trb[, `:=`(category = paste0("TR period ", TR_LABELS[b]), percent = round(100 * bp / gsize, 3))]
+  tr_tot <- data.table(category = "TOTAL_TR (union)", elements = nrow(tr), fragments = nrow(tr),
+                       bp = u(tr[, .(chrom, qs = start, qe = end)]),
+                       percent = round(100 * u(tr[, .(chrom, qs = start, qe = end)]) / gsize, 3))
+  out <- rbindlist(list(data.table(category = "genome_size", elements = nrow(seqlen),
+                                   fragments = NA, bp = gsize, percent = 100),
+                        te_cls, te_tot, te_in, trb[, .(category, elements, fragments, bp, percent)],
+                        tr_tot), use.names = TRUE)
+  fwrite(out, file, sep = "\t", quote = FALSE, scipen = 50, na = "NA")
+  out
+}
+
+main <- function() {
+  o <- parse_args(commandArgs(TRUE))
+  check_tools()
+  t0 <- Sys.time()
+  dir.create(o$workdir, showWarnings = FALSE, recursive = TRUE)
+  o$workdir <- normalizePath(o$workdir)
+  msg("tenote: genome=", o$genome, " library=", o$library, " direction=", o$direction)
+  check_workdir(o)
+  lib_gdb <- prepare_library(o$library, o$workdir)
+  if (identical(o$seed_freq, "auto")) {
+    if (o$direction == "genome-lib") {
+      sf_file <- file.path(o$workdir, "library", "seed_freq.txt")
+      if (file.exists(sf_file)) {
+        o$seed_freq <- as.integer(readLines(sf_file))
+      } else {
+        sf <- library_seed_freq(file.path(o$workdir, "library", "TElib.fa"))
+        o$seed_freq <- sf$f
+        writeLines(as.character(sf$f), sf_file)
+        msg(sprintf("library 25-mers in >10/>50/>200/>500 copies: %.2f%%/%.2f%%/%.2f%%/%.2f%% of positions",
+                    100 * sf$frac_over[1], 100 * sf$frac_over[2], 100 * sf$frac_over[3], 100 * sf$frac_over[4]))
+      }
+      msg("seed frequency cutoff (FastGA -f) set from the library: ", o$seed_freq)
+    } else {
+      o$seed_freq <- NA_integer_
+      msg("--direction lib-genome: -f counts genome copies, using FastGA's default")
+    }
+  }
+  chunks <- split_genome(o$genome, o$workdir, o$chunk_size)
+  jobs <- max(1L, min(o$jobs, length(chunks)))
+  thr <- max(1L, o$threads %/% jobs)
+  msg(length(chunks), " chunk(s), ", jobs, " concurrent job(s) x ", thr, " thread(s)")
+  res <- mclapply(chunks, process_chunk, o = o, lib_gdb = lib_gdb, threads = thr,
+                  mc.cores = jobs, mc.preschedule = FALSE)
+  err <- vapply(res, inherits, logical(1), "try-error")
+  if (any(err)) stop("chunk(s) failed:\n", paste(unlist(res[err]), collapse = "\n"))
+  parts <- lapply(unlist(res), readRDS)
+  seqlen <- rbindlist(lapply(parts, `[[`, "seqlen"))
+  # chunk-local tandem-repeat ids -> global ids (genome order)
+  tr <- rbindlist(lapply(seq_along(parts), function(k) parts[[k]]$tr[, ck := k]))
+  te <- rbindlist(lapply(seq_along(parts), function(k) parts[[k]]$te[, ck := k]), fill = TRUE)
+  if (nrow(tr)) {
+    setorder(tr, chrom, start, end); tr[, new_id := sprintf("TR%d", .I)]
+    if (nrow(te)) {
+      te[, row := .I]
+      m <- te[in_tandem != ".", .(row, ck, in_tandem)]
+      if (nrow(m)) {
+        m <- m[, .(tr_id = strsplit(in_tandem, ",", fixed = TRUE)[[1]]), by = .(row, ck)]
+        m <- tr[, .(ck, tr_id, new_id)][m, on = .(ck, tr_id)]
+        m <- m[, .(v = paste(new_id, collapse = ",")), by = row]
+        te[m$row, in_tandem := m$v]
+      }
+      te[, row := NULL]
+    }
+    tr[, `:=`(tr_id = new_id, new_id = NULL)]
+  }
+  if ("ck" %in% names(tr)) tr[, ck := NULL]
+  if (nrow(te) == 0) {
+    msg("warning: no TE hits found")
+    te <- data.table(chrom = character(), clen = numeric(), qs = numeric(), qe = numeric(),
+                     strand = character(), te_name = character(), te_class = character(),
+                     tlen = numeric(), ts = numeric(), te = numeric(), score = numeric(),
+                     pdiv = numeric(), pdel = numeric(), pins = numeric(), chain = integer(),
+                     in_tandem = character(), ck = integer())
+  }
+  te[, hit_key := paste(ck, chain)]; te[, ck := NULL]
+  setorder(te, chrom, qs, qe)
+  te[, id := match(hit_key, unique(hit_key))]
+  pal <- load_te_colors(PALETTE)
+  write_tr_bed(tr, paste0(o$out, ".tandem.bed"))
+  write_te_table(te, paste0(o$out, ".te.tsv"))
+  write_te_bed(te, paste0(o$out, ".te.bed"), pal)
+  write_te_gff(te, paste0(o$out, ".te.gff3"), pal)
+  s <- write_summary(te, tr, seqlen, paste0(o$out, ".summary.tsv"))
+  if (!o$keep) unlink(o$workdir, recursive = TRUE)
+  msg(sprintf("done: %d tandem repeats, %d TE fragments, %.1f%% TE (union) in %.1f min",
+              nrow(tr), nrow(te), s[category == "TOTAL_TE (union)", percent],
+              as.numeric(difftime(Sys.time(), t0, units = "mins"))))
+}
+
+main()
