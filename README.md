@@ -101,13 +101,24 @@ the image holds the per-window percentages.
   headers, they are found from the name of the longest sequence (chr1..chrX,
   SUPER_1..SUPER_Z, OZ287764.1, 1..X). The chosen set is printed;
   `--chrom-regex` overrides it.
+- **Panels on the right:** a pie of genome content by class (grey = not
+  annotated), total Mb per class, and two pies with the composition of the
+  chromosomes and of the unplaced sequence. Plot colours are the GFF/BED class
+  colours with SINE and PLE swapped and RC in yellow; tandem-repeat bins go
+  from very dark red (1-10) through bright red (101-200) to very light red
+  (>3000).
 - **Tandem repeats (`-t PREFIX.tandem.bed`, optional):** FasTAN arrays are
   added as extra categories, one per period bin (1-10 ... >3000 bp), in the
   same viridis colours as the BED. The bin is read from `period=` in the name
   field, or from the itemRgb colour. Every base is counted once, so a window
   never exceeds 100%: a base in a tandem repeat counts as tandem repeat only,
   even when it is also a TE. Overlapping arrays go to the shorter-period bin;
-  overlapping TE features of different classes go to the class listed first.
+  overlapping TE features of different classes go to the first of DNA, RC,
+  LINE, SINE, Retroposon, PLE, LTR, Maverick, Unknown, Other. The stacked windows
+  run, bottom to top, tandem repeats (short to long period), LINE, SINE, LTR,
+  DNA, RC, other classes, Unknown; the legend, columns and pies go, left
+  to right, LINE, SINE, LTR, DNA, RC, other classes, Unknown, then tandem
+  repeats (short to long period).
   The log reports how many TE bases moved to tandem repeats.
 - **Speed:** the FASTA is read once, for names, lengths and headers.
 - **Requirements:** ggplot2 and patchwork in addition to data.table.
