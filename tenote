@@ -218,9 +218,13 @@ process_chunk <- function(fa, o, lib_gdb, threads) {
     step("FasTAN already done, reusing it")
   } else {
     step(sprintf("FasTAN tandem repeats (%d threads)", threads))
-    run_retry("FasTAN", function(t) c(sprintf("-T%d", t), "-m", paste0("-o", base, ".tan"), gdb),
+    run_retry("FasTAN", function(t) c(sprintf("-T%d", t), "-m", paste0("-o", base, ".tan.1ano"), gdb),
               threads, stdout = FALSE, stderr = paste0(base, ".fastan.log"),
               label = paste0(basename(base), ": FasTAN"))
+    ano <- paste0(base, ".tan.1ano")
+    if (!file.exists(ano) || file.size(ano) == 0)
+      stop(basename(base), ": FasTAN exited without error but did not write ", ano,
+           " (disk full? see ", base, ".fastan.log)", call. = FALSE)
     file.create(ok_tan)
   }
   tr <- read_fastan(paste0(base, ".tan.1ano"))
@@ -418,6 +422,7 @@ main <- function() {
       msg("--direction lib-genome: -f counts genome copies, using FastGA's default")
     }
   }
+  check_disk(o$workdir, o$genome)
   chunks <- split_genome(o$genome, o$workdir, o$chunk_size)
   jobs <- max(1L, min(o$jobs, length(chunks)))
   thr <- max(1L, o$threads %/% jobs)

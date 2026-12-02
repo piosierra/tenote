@@ -68,10 +68,22 @@ read_fastan <- function(ano, oneview = "ONEview") {
     " $1==\"M\"{if(have) print c,b,e,u,x; c=name[$2]; b=$3; e=$4; u=\"NA\"; x=\"NA\"; have=1}",
     " $1==\"L\"{u=$3} $1==\"X\"{x=$2}",
     " END{if(have) print c,b,e,u,x}'")
-  cmd <- sprintf("%s %s | %s", oneview, shQuote(ano), awk)
-  tr <- fread(cmd = cmd, header = FALSE, sep = "\t",
+  # ONEview's exit status is kept in a file (POSIX sh has no pipefail), so an
+  # unreadable .1ano stops the run instead of giving zero tandem repeats
+  st <- tempfile(); err <- tempfile()
+  cmd <- sprintf("{ %s %s 2> %s; echo $? > %s; } | %s", oneview, shQuote(ano), shQuote(err), shQuote(st), awk)
+  tr <- suppressWarnings(fread(cmd = cmd, header = FALSE, sep = "\t",
               col.names = c("chrom", "start", "end", "period", "div"),
-              colClasses = c("character", "numeric", "numeric", "numeric", "numeric"))
+              colClasses = c("character", "numeric", "numeric", "numeric", "numeric")))
+  rc <- suppressWarnings(as.integer(readLines(st, warn = FALSE)))
+  if (length(rc) != 1 || is.na(rc) || rc != 0)
+    stop("cannot read FasTAN output ", ano, ": ", paste(readLines(err, warn = FALSE), collapse = " "),
+         "\n  (truncated by a full disk or an interrupted FasTAN? delete it and its .tan.ok and rerun)",
+         call. = FALSE)
+  unlink(c(st, err))
+  if (is.null(tr) || ncol(tr) < 5)
+    tr <- data.table(chrom = character(), start = numeric(), end = numeric(),
+                     period = numeric(), div = numeric())
   if (nrow(tr) == 0)
     return(data.table(chrom = character(), start = numeric(), end = numeric(),
                       period = numeric(), div = numeric(), tr_id = character()))
@@ -583,4 +595,23 @@ process_trimmed <- function(trimmed, seqlen, annotate, genome_is_query, threads,
                      paste(unlist(res[err]), collapse = "; "))
   unlink(Sys.glob(paste0(pre, "*")))
   rbindlist(res, fill = TRUE)
+}
+
+# Warn when the work directory's disk looks too small.  Peak use is roughly
+# 10 bytes per genome base with a large, redundant library (FastGA's .1aln,
+# the trimmed hits and their per-window copy); much less with small libraries.
+check_disk <- function(dir, genome) {
+  dir.create(dir, showWarnings = FALSE, recursive = TRUE)
+  free_kb <- suppressWarnings(tryCatch(
+    as.numeric(strsplit(tail(system(sprintf("df -Pk %s", shQuote(dir)), intern = TRUE), 1), " +")[[1]][4]),
+    error = function(e) NA))
+  if (is.na(free_kb)) return(invisible(NULL))
+  gsz <- file.size(genome) * (if (grepl("\\.gz$", genome)) 3.5 else 1)  # ~ bases
+  need_gb <- 10 * gsz / 1e9
+  free_gb <- free_kb / 1024^2
+  msg(sprintf("disk: %.0f GB free in %s (a large library may need up to ~%.1f GB)", free_gb, dir, need_gb))
+  if (free_gb < need_gb)
+    msg("warning: free disk space may be too small for this genome; FasTAN/FastGA write ",
+        "truncated files when the disk fills up")
+  invisible(NULL)
 }

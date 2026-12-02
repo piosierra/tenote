@@ -1,0 +1,13 @@
+# tenote runs and builds
+deps/
+*.work/
+*.tandem.bed
+*.te.tsv
+*.te.bed
+*.te.gff3
+*.summary.tsv
+*.windows.tsv
+*.png
+*.pdf
+.DS_Store
+.Rhistory
