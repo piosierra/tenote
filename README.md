@@ -316,3 +316,8 @@ Rscript plot_found_heatmap.R -t out/myGenome.te.tsv -r myGenome.fa.out -o found_
 coverage by a tenote hit of the same family. Bins are set with `--len-breaks`
 and `--div-breaks`. Simple_repeat, Low_complexity and Satellite are ignored. The
 grid is also written as `<out>.tsv`.
+
+A second plot, `<out>_missed.png`, uses the same grid to show where the misses
+are: each box holds its share of everything tenote missed (RepeatMasker bases
+not covered, or hits not found with `--metric hits`), so the boxes add up to
+100%.
