@@ -100,7 +100,9 @@ the image holds the per-window percentages.
   Unlocalized/unplaced scaffolds and organelles are excluded. Without such
   headers, they are found from the name of the longest sequence (chr1..chrX,
   SUPER_1..SUPER_Z, OZ287764.1, 1..X). The chosen set is printed;
-  `--chrom-regex` overrides it.
+  `--chrom-regex` overrides it, and so does `--n-chrom INT`, which takes
+  exactly the first INT sequences of the assembly (in file order) as
+  chromosomes and puts all the others in "Unplaced".
 - **Panels on the right:** a pie of genome content by class (light grey =
   not annotated) with a table of its largest categories (% and Mb, tandem
   repeats merged as "TR"); total Mb per class, with tandem repeats as one
