@@ -29,13 +29,17 @@ BG_COL <- "#F2F2F2"      # light grey: chromosome bars and pie slices without an
 # tandem-repeat period bins and colours are shared with tenote (R/core.R)
 suppressPackageStartupMessages(source(file.path(get_script_dir(), "R", "core.R")))
 
+# file endings ggsave can write; any other --out gets ".png" appended
+IMG_EXT <- "\\.(png|pdf|jpe?g|tiff?|bmp|svg|eps|ps)$"
+
 usage <- function() cat("
 Usage: plot_te_content.R -a <assembly.fa[.gz]> -g <TEs.gff3> -o <plot.png> [options]
 
   -a, --assembly FILE   genome FASTA (gz ok); read once for names, lengths and headers
   -g, --gff FILE        TE annotation: GFF3 (e.g. tenote's PREFIX.te.gff3) or a
                         RepeatMasker .out file (recognised by the .out ending)
-  -o, --out FILE        output image (.png or .pdf); a .windows.tsv is written beside it
+  -o, --out FILE        output image (.png or .pdf); a .windows.tsv is written beside it.
+                        Without an image extension, .png is added (-o plot -> plot.png)
   -t, --tandem FILE     optional FasTAN BED (tenote's PREFIX.tandem.bed): tandem
                         repeats are added to the plot, binned by period with the
                         same bins as the BED (1-10 ... 401-1000 bp), with the
@@ -98,6 +102,8 @@ parse_args <- function(a) {
     if (!is.null(o[[r]]) && !file.exists(o[[r]]))
       stop("--", r, " file not found: ", o[[r]], call. = FALSE)
   o$window <- as.numeric(o$window); o$width <- as.numeric(o$width)
+  # no image extension (-o plot, -o Dbiar.v2): write a PNG
+  if (!grepl(IMG_EXT, o$out, ignore.case = TRUE)) o$out <- paste0(o$out, ".png")
   if (!is.null(o$n_chrom)) {
     if (!is.null(o$chrom_regex)) stop("use either --n-chrom or --chrom-regex, not both", call. = FALSE)
     if (!grepl("^[0-9]+$", o$n_chrom) || as.numeric(o$n_chrom) < 1)
@@ -402,7 +408,7 @@ main <- function() {
   names(cols) <- classes
 
   # per-window table
-  out_tsv <- sub("\\.(png|pdf)$", "", o$out)
+  out_tsv <- sub(IMG_EXT, "", o$out, ignore.case = TRUE)
   out_tsv <- paste0(out_tsv, ".windows.tsv")
   wtab <- dcast(wc, row + wstart + wend ~ class, value.var = "pct", fill = 0)
   wtab <- merge(win[, .(row, wstart = start, wend = end)], wtab, by = c("row", "wstart", "wend"), all.x = TRUE)
