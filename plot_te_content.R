@@ -49,6 +49,8 @@ Usage: plot_te_content.R -a <assembly.fa[.gz]> -g <TEs.gff3> -o <plot.png> [opti
       --exclude LIST    comma-separated classes to ignore
                         [Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT]
       --width IN        image width in inches [14]
+      --colorblind      use the palette that stays readable under red-green
+                        colour blindness (as tenote --colorblind does for its files)
 
 Chromosome heuristic (when --chrom-regex is not given): first, FASTA headers
 that name a chromosome (NCBI '... chromosome X', ENA '..., chromosome: 1'),
@@ -77,6 +79,7 @@ repeats (short to long period).
 
 parse_args <- function(a) {
   o <- list(window = 200000, title = NULL, tandem = NULL, chrom_regex = NULL, width = 14,
+            colorblind = FALSE,
             exclude = "Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT")
   key <- c("-a" = "assembly", "--assembly" = "assembly", "-g" = "gff", "--gff" = "gff",
            "-o" = "out", "--out" = "out", "-t" = "tandem", "--tandem" = "tandem", "-w" = "window", "--window" = "window",
@@ -86,6 +89,7 @@ parse_args <- function(a) {
   i <- 1
   while (i <= length(a)) {
     if (a[i] %in% c("-h", "--help")) { usage(); quit(status = 0) }
+    if (a[i] == "--colorblind") { o$colorblind <- TRUE; i <- i + 1; next }
     if (!a[i] %in% names(key) || i == length(a)) { usage(); stop("bad argument: ", a[i]) }
     o[[key[[a[i]]]]] <- a[i + 1]; i <- i + 2
   }
@@ -270,7 +274,8 @@ read_tandem <- function(f) {
   per <- suppressWarnings(as.numeric(ifelse(grepl("period=[0-9.]+", nm),
                                             sub(".*period=([0-9.]+).*", "\\1", nm), NA)))
   b <- tr_bin(per)
-  k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS)
+  k <- is.na(b); b[k] <- match(rgb[k], hex_to_rgb(TR_HEX_DEFAULT))
+  k <- is.na(b); b[k] <- match(rgb[k], hex_to_rgb(TR_HEX_CB))
   k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS_OLD)   # BEDs from older tenote versions
   b[!is.na(b) & b > length(PLOT_TR_LABELS)] <- length(PLOT_TR_LABELS)   # 1001-3000 + >3000 -> >1000
   msg(sprintf("%d tandem repeats; period bin from: name %d, itemRgb %d, unknown %d",
@@ -385,8 +390,10 @@ main <- function() {
   wc[, pct := round(100 * bp / wlen, 3)]
 
   # one palette for the plot and for tenote's BED/GFF3: TE classes from
-  # data/te_class_colors.tsv, tandem-repeat bins from TR_HEX (R/core.R)
-  pal <- fread(PALETTE, sep = "\t", header = TRUE)
+  # data/te_class_colors.tsv, tandem-repeat bins from TR_HEX (R/core.R);
+  # --colorblind switches both to their colour-blind-friendly versions
+  pal <- load_te_colors(PALETTE, o$colorblind)
+  set_tr_palette(o$colorblind)
   cols <- pal$color[match(classes, pal$class)]
   trc <- TR_HEX[seq_along(PLOT_TR_LABELS)]
   k <- match(classes, paste("TR", PLOT_TR_LABELS))

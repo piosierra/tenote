@@ -69,6 +69,11 @@ Post-processing
       --chain-indel BP     max difference between genome and TE gap when
                            linking pieces [300]
 
+Output
+      --colorblind         colour the BED and GFF3 files with the palette that
+                           stays readable under red-green colour blindness
+                           (use the same option in plot_te_content.R)
+
 ")
 }
 
@@ -78,7 +83,7 @@ parse_args <- function(a) {
             chain_break = NA, seed_freq = "auto",
             fastga_extra = "", scoring = "2,3,5,2", min_score = 50,
             chain_gap = 500L, chain_indel = 300L,
-            min_frag = 20L, keep = FALSE, workdir = NULL)
+            min_frag = 20L, keep = FALSE, colorblind = FALSE, workdir = NULL)
   key <- c("-g" = "genome", "--genome" = "genome", "-l" = "library",
            "--library" = "library", "-o" = "out", "--out" = "out",
            "-t" = "threads", "--threads" = "threads", "-j" = "jobs",
@@ -90,7 +95,7 @@ parse_args <- function(a) {
            "--scoring" = "scoring", "--min-score" = "min_score",
            "--min-frag" = "min_frag", "--chain-gap" = "chain_gap",
            "--chain-indel" = "chain_indel")
-  flags <- c("--keep" = "keep")
+  flags <- c("--keep" = "keep", "--colorblind" = "colorblind")
   i <- 1
   while (i <= length(a)) {
     k <- a[i]
@@ -149,7 +154,7 @@ check_workdir <- function(o) {
   fp_file <- file.path(o$workdir, "run_fingerprint.txt")
   finfo <- function(f) { i <- file.info(f); sprintf("%s|%.0f|%s", f, i$size, format(i$mtime)) }
   bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF"))
-  keep <- setdiff(names(o), c("threads", "jobs", "keep", "workdir", "out"))
+  keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out"))
   opts <- vapply(keep, function(n) paste(format(o[[n]]), collapse = ","), "")
   fp <- c(paste("genome", finfo(o$genome)), paste("library", finfo(o$library)),
           paste("bin", vapply(bins, finfo, "")), paste("opt", keep, opts))
@@ -465,7 +470,8 @@ main <- function() {
   te[, hit_key := paste(ck, chain)]; te[, ck := NULL]
   setorder(te, chrom, qs, qe)
   te[, id := match(hit_key, unique(hit_key))]
-  pal <- load_te_colors(PALETTE)
+  pal <- load_te_colors(PALETTE, o$colorblind)
+  set_tr_palette(o$colorblind)
   write_tr_bed(tr, paste0(o$out, ".tandem.bed"))
   write_te_table(te, paste0(o$out, ".te.tsv"))
   write_te_bed(te, paste0(o$out, ".te.bed"), pal)

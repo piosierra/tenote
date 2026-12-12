@@ -54,15 +54,28 @@ run_retry <- function(cmd, args_for, threads, stdout = "", stderr = "", wd = NUL
 TR_BINS   <- c(0, 10, 50, 100, 200, 400, 1000, 3000, Inf)
 TR_LABELS <- c("1-10", "11-50", "51-100", "101-200", "201-400",
                "401-1000", "1001-3000", ">3000")
-# Brown-reds, the same in the BED and in plot_te_content.R: one colour per
-# bin, in even lightness steps from very dark (short periods) to a medium
-# red.  Together with data/te_class_colors.tsv they were chosen to stay apart
-# from the TE class colours for red-green colour-blind readers too (the ramp
-# is darker than every class but the darkest).  The plot merges the two
-# longest bins into >1000 and draws them in the 1001-3000 colour.
-TR_HEX <- c("#2C0900", "#441200", "#5D1B00", "#772500",
-            "#913206", "#B33606", "#CA482B", "#CD6C5B")
-TR_COLORS <- apply(col2rgb(TR_HEX), 2, paste, collapse = ",")
+# Tandem-repeat colours, the same in the BED and in plot_te_content.R: one
+# colour per bin, in even lightness steps from very dark (short periods) to
+# light.  The plot merges the two longest bins into >1000 and draws them in
+# the 1001-3000 colour.  Two palettes, each matched to a colour column of
+# data/te_class_colors.tsv:
+#   default     reds, the light end leaning pink, away from DNA's orange
+#   colorblind  (--colorblind) darker brown-reds; with the 'color_colorblind'
+#               TE colours they stay apart from every TE class for red-green
+#               colour-blind readers (the default reds can look like LTR green)
+TR_HEX_DEFAULT <- c("#420006", "#62000C", "#820412", "#A50516",
+                    "#C90A18", "#DE3A46", "#E56873", "#EB8D97")
+TR_HEX_CB      <- c("#2C0900", "#441200", "#5D1B00", "#772500",
+                    "#913206", "#B33606", "#CA482B", "#CD6C5B")
+hex_to_rgb <- function(hex) apply(col2rgb(hex), 2, paste, collapse = ",")
+TR_HEX <- TR_HEX_DEFAULT
+TR_COLORS <- hex_to_rgb(TR_HEX)
+# switch the tandem-repeat colours used by write_tr_bed() and the plot
+set_tr_palette <- function(colorblind = FALSE) {
+  TR_HEX <<- if (colorblind) TR_HEX_CB else TR_HEX_DEFAULT
+  TR_COLORS <<- hex_to_rgb(TR_HEX)
+  invisible(TR_HEX)
+}
 # viridis(8), written by tenote before the colours were unified with the plot;
 # kept so that the period bin can still be recovered from an old BED's itemRgb
 TR_COLORS_OLD <- c("68,1,84", "70,51,127", "54,92,141", "39,127,142",
@@ -429,8 +442,13 @@ write_te_table <- function(h, file) {
   invisible(out)
 }
 
-load_te_colors <- function(file) {
+# TE class colours: column 'color', or 'color_colorblind' with --colorblind
+load_te_colors <- function(file, colorblind = FALSE) {
   pal <- fread(file, sep = "\t", header = TRUE)
+  if (colorblind) {
+    if (!"color_colorblind" %in% names(pal)) stop("no color_colorblind column in ", file, call. = FALSE)
+    pal[, color := color_colorblind]
+  }
   rgb <- col2rgb(pal$color)
   pal[, rgb := paste(rgb[1, ], rgb[2, ], rgb[3, ], sep = ",")]
   pal[]

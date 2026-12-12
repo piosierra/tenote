@@ -60,6 +60,7 @@ tenote -g genome.fa.gz -l TElib.fa -o out/myGenome -t 32 \
 | `--min-score` | 50 | minimum local alignment score after re-scoring |
 | `--scoring` | 2,3,5,2 | match, mismatch, gap open, gap extend |
 | `--min-frag` | 20 | minimum fragment length after overlap resolution |
+| `--colorblind` | off | colour the BED and GFF3 files with the colour-blind-friendly palette (see "Colours and transparency") |
 | `--chain-gap`, `--chain-indel` | 500, 300 | when to link collinear pieces of one copy |
 
 Library headers should be `name#Class/Family`, as in RepeatModeler, Pantera
@@ -69,9 +70,9 @@ or Dfam exports.
 
 | file | content |
 |---|---|
-| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) in brown-reds, one per bin, from very dark (1-10) to a medium red (>3000). These are the colours of the plot. |
+| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) in reds, one per bin, from very dark (1-10) to light (>3000). These are the colours of the plot. |
 | `PREFIX.te.tsv` | RepeatMasker `.out`-like table: `score perc_div perc_del perc_ins seqid q_start q_end q_left strand repeat_name class_family r_start r_end r_left ID in_tandem_repeat`. Coordinates are 1-based and inclusive, with start < end on both genome and TE. The strand column is `+` or `-`. `in_tandem_repeat` gives the TR ID(s) **fully containing** the fragment, or `.` (partial overlaps are not flagged). Fragments of one copy share an `ID`. |
-| `PREFIX.te.bed` | BED9, `itemRgb` by top-level TE class, with the same colours as `plot_te_content.R` (LINE dark blue, SINE light blue, LTR green, DNA orange, RC yellow, PLE purple, Retroposon dark teal, Maverick magenta, Unknown grey; all in `data/te_class_colors.tsv`). Families of a class share its colour. The colours were chosen to stay distinguishable from each other and from the tandem-repeat colours under red-green colour blindness. TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
+| `PREFIX.te.bed` | BED9, `itemRgb` by top-level TE class, with the same colours as `plot_te_content.R` (LINE dark blue, SINE light blue, LTR green, DNA orange, RC yellow, PLE purple, Retroposon dark teal, Maverick magenta, Unknown grey; all in `data/te_class_colors.tsv`). Families of a class share its colour. With `--colorblind`, a second palette is used (see below). TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
 | `PREFIX.te.gff3` | GFF3 `dispersed_repeat` features with `Target`, `class`, `perc_div`, `in_tandem_repeat` and `color` attributes (`#RRGGBB`, faded like the BED for TEs inside tandem repeats). |
 | `PREFIX.summary.tsv` | bp and counts per TE class and per tandem-repeat period bin (the bp of each bin sums the arrays; FasTAN arrays can overlap, and the `TOTAL` lines are unions). |
 
@@ -109,7 +110,8 @@ the image holds the per-window percentages.
   stacked "TRs" column; and two pies with tables for the chromosomes and for
   the unplaced sequence. Plot colours are those of tenote's GFF/BED files: TE
   classes from `data/te_class_colors.tsv`; tandem-repeat bins from very dark
-  brown-red (1-10) to red (>1000, drawn in the BED's 1001-3000 colour).
+  red (1-10) to light red (>1000, drawn in the BED's 1001-3000 colour).
+  `--colorblind` switches to the colour-blind-friendly palette.
 - **Tandem repeats (`-t PREFIX.tandem.bed`, optional):** FasTAN arrays are
   added as extra categories, one per period bin of the BED (1-10 ... 401-1000
   bp), with the BED's two longest bins (1001-3000, >3000) merged into >1000. The bin is read from `period=` in the name
@@ -172,6 +174,15 @@ costs CPU and memory with a redundant library (here 15 → 109 s and 0.34 →
 Counting the library takes about 15 s and 1.2 GB of RAM for 14 Mb.
 
 ### Colours and transparency
+
+There are two palettes, both in `data/te_class_colors.tsv` (TE classes) and
+`R/core.R` (tandem-repeat bins). The default has reds for tandem repeats and
+a dark green for LTR. For readers with red-green colour blindness the mid
+reds can look like the LTR green, so `--colorblind` (in `tenote` and in
+`plot_te_content.R`) switches to a variant with darker brown-reds for tandem
+repeats and a lighter green; the other colours change only slightly. The
+option only changes colours: to recolour existing results, rerun the plot
+with it, and rerun tenote for the BED/GFF3 files.
 
 Genome browsers don't read alpha from feature colours. IGV desktop parses
 `#RRGGBB` or `r,g,b` only (an 8-digit `#RRGGBBAA` is not recognised and the
