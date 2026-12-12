@@ -54,9 +54,19 @@ run_retry <- function(cmd, args_for, threads, stdout = "", stderr = "", wd = NUL
 TR_BINS   <- c(0, 10, 50, 100, 200, 400, 1000, 3000, Inf)
 TR_LABELS <- c("1-10", "11-50", "51-100", "101-200", "201-400",
                "401-1000", "1001-3000", ">3000")
-# viridis(8): ordered, colour-blind safe, distinct in genome browsers
-TR_COLORS <- c("68,1,84", "70,51,127", "54,92,141", "39,127,142",
-               "31,161,135", "74,193,109", "160,218,57", "253,231,37")
+# Brown-reds, the same in the BED and in plot_te_content.R: one colour per
+# bin, in even lightness steps from very dark (short periods) to a medium
+# red.  Together with data/te_class_colors.tsv they were chosen to stay apart
+# from the TE class colours for red-green colour-blind readers too (the ramp
+# is darker than every class but the darkest).  The plot merges the two
+# longest bins into >1000 and draws them in the 1001-3000 colour.
+TR_HEX <- c("#2C0900", "#441200", "#5D1B00", "#772500",
+            "#913206", "#B33606", "#CA482B", "#CD6C5B")
+TR_COLORS <- apply(col2rgb(TR_HEX), 2, paste, collapse = ",")
+# viridis(8), written by tenote before the colours were unified with the plot;
+# kept so that the period bin can still be recovered from an old BED's itemRgb
+TR_COLORS_OLD <- c("68,1,84", "70,51,127", "54,92,141", "39,127,142",
+                   "31,161,135", "74,193,109", "160,218,57", "253,231,37")
 
 # Parse a FasTAN .1ano file with ONEview.  Returns chrom, start, end (0-based
 # half-open, scaffold coordinates), period (estimated unit size) and div
@@ -426,11 +436,11 @@ load_te_colors <- function(file) {
   pal[]
 }
 
+# One colour per top-level class (LINE, SINE, LTR, DNA, ...), the same as in
+# plot_te_content.R; families of a class (LINE/L1, LINE/RTE) share its colour.
 te_color <- function(cls, pal) {
-  key <- cls
-  col <- pal$rgb[match(key, pal$class)]
-  top <- sub("/.*$", "", cls)                    # fall back to the class
-  miss <- is.na(col); col[miss] <- pal$rgb[match(top[miss], pal$class)]
+  top <- sub("/.*$", "", cls)
+  col <- pal$rgb[match(top, pal$class)]
   miss <- is.na(col); col[miss] <- pal$rgb[match("Other", pal$class)]
   col
 }

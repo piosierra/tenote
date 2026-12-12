@@ -1,0 +1,19 @@
+diff --git a/tenote b/tenote
+index d10acbd..62275fd 100755
+--- a/tenote
++++ b/tenote
+@@ -340,9 +340,11 @@ process_chunk <- function(fa, o, lib_gdb, threads) {
+     flag_tr_contained(h, tr)
+   }
+   gq <- o$direction == "genome-lib"
+-  seqlen <- fread(cmd = sprintf("awk '/^>/{if(n) print n\"\\t\"l; n=substr($1,2); l=0; next}{l+=length($0)} END{if(n) print n\"\\t\"l}' %s",
+-                                shQuote(fa)), header = FALSE, col.names = c("chrom", "len"),
+-                  colClasses = c("character", "numeric"))
++  # sep and quote are fixed: left to guess, fread splits names such as
++  # ENA|CM045876|CM045876.1 at the '|' (or at ',' ';') instead of at the tab
++  seqlen <- fread(cmd = sprintf("awk '/^>/{if(n != \"\") print n\"\\t\"l; n=substr($1,2); l=0; next}{l+=length($0)} END{if(n != \"\") print n\"\\t\"l}' %s",
++                                shQuote(fa)), header = FALSE, sep = "\t", quote = "",
++                  col.names = c("chrom", "len"), colClasses = c("character", "numeric"))
+   if (have(ok_trim, trimmed)) {
+     h <- process_trimmed(trimmed, seqlen, annotate, gq, threads,
+                          margin = max(o$chain_gap, 100) + 1, step = step)

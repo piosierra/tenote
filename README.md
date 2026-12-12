@@ -69,9 +69,9 @@ or Dfam exports.
 
 | file | content |
 |---|---|
-| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) using the 8-colour viridis palette. |
+| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) in brown-reds, one per bin, from very dark (1-10) to a medium red (>3000). These are the colours of the plot. |
 | `PREFIX.te.tsv` | RepeatMasker `.out`-like table: `score perc_div perc_del perc_ins seqid q_start q_end q_left strand repeat_name class_family r_start r_end r_left ID in_tandem_repeat`. Coordinates are 1-based and inclusive, with start < end on both genome and TE. The strand column is `+` or `-`. `in_tandem_repeat` gives the TR ID(s) **fully containing** the fragment, or `.` (partial overlaps are not flagged). Fragments of one copy share an `ID`. |
-| `PREFIX.te.bed` | BED9, `itemRgb` by TE class using RepeatMasker's own class palette (from `util/createRepeatLandscape.pl`; DNA red, LTR green, LINE blue, SINE purple, RC magenta, Unknown grey). TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
+| `PREFIX.te.bed` | BED9, `itemRgb` by top-level TE class, with the same colours as `plot_te_content.R` (LINE dark blue, SINE light blue, LTR green, DNA orange, RC yellow, PLE purple, Retroposon dark teal, Maverick magenta, Unknown grey; all in `data/te_class_colors.tsv`). Families of a class share its colour. The colours were chosen to stay distinguishable from each other and from the tandem-repeat colours under red-green colour blindness. TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
 | `PREFIX.te.gff3` | GFF3 `dispersed_repeat` features with `Target`, `class`, `perc_div`, `in_tandem_repeat` and `color` attributes (`#RRGGBB`, faded like the BED for TEs inside tandem repeats). |
 | `PREFIX.summary.tsv` | bp and counts per TE class and per tandem-repeat period bin (the bp of each bin sums the arrays; FasTAN arrays can overlap, and the `TOTAL` lines are unions). |
 
@@ -85,7 +85,7 @@ Rscript plot_te_content.R -a genome.fa.gz -g out/myGenome.te.gff3 -t out/myGenom
 
 The plot shows each chromosome as a bar. Its windows (`-w`, default 200 kb)
 are filled with the % of bases annotated as each TE class, stacked, in
-RepeatMasker colours. All non-chromosome sequences are joined into one
+the colours of the BED/GFF files. All non-chromosome sequences are joined into one
 "Unplaced" bar. Side panels give, per class, the % of the genome, the total Mb
 and the share of the class lying in unplaced sequence. A `.windows.tsv` beside
 the image holds the per-window percentages.
@@ -107,10 +107,9 @@ the image holds the per-window percentages.
   not annotated) with a table of its largest categories (% and Mb, tandem
   repeats merged as "TR"); total Mb per class, with tandem repeats as one
   stacked "TRs" column; and two pies with tables for the chromosomes and for
-  the unplaced sequence. Plot colours are the GFF/BED class colours with SINE
-  and PLE swapped, RC in yellow and DNA in orange (#F28C00); tandem-repeat
-  bins go from very dark red (1-10) through bright red (101-200) to light red
-  (>1000).
+  the unplaced sequence. Plot colours are those of tenote's GFF/BED files: TE
+  classes from `data/te_class_colors.tsv`; tandem-repeat bins from very dark
+  brown-red (1-10) to red (>1000, drawn in the BED's 1001-3000 colour).
 - **Tandem repeats (`-t PREFIX.tandem.bed`, optional):** FasTAN arrays are
   added as extra categories, one per period bin of the BED (1-10 ... 401-1000
   bp), with the BED's two longest bins (1001-3000, >3000) merged into >1000. The bin is read from `period=` in the name

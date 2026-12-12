@@ -1,0 +1,231 @@
+diff --git a/R/core.R b/R/core.R
+index 231484b..95072a4 100644
+--- a/R/core.R
++++ b/R/core.R
+@@ -54,9 +54,19 @@ run_retry <- function(cmd, args_for, threads, stdout = "", stderr = "", wd = NUL
+ TR_BINS   <- c(0, 10, 50, 100, 200, 400, 1000, 3000, Inf)
+ TR_LABELS <- c("1-10", "11-50", "51-100", "101-200", "201-400",
+                "401-1000", "1001-3000", ">3000")
+-# viridis(8): ordered, colour-blind safe, distinct in genome browsers
+-TR_COLORS <- c("68,1,84", "70,51,127", "54,92,141", "39,127,142",
+-               "31,161,135", "74,193,109", "160,218,57", "253,231,37")
++# Brown-reds, the same in the BED and in plot_te_content.R: one colour per
++# bin, in even lightness steps from very dark (short periods) to a medium
++# red.  Together with data/te_class_colors.tsv they were chosen to stay apart
++# from the TE class colours for red-green colour-blind readers too (the ramp
++# is darker than every class but the darkest).  The plot merges the two
++# longest bins into >1000 and draws them in the 1001-3000 colour.
++TR_HEX <- c("#2C0900", "#441200", "#5D1B00", "#772500",
++            "#913206", "#B33606", "#CA482B", "#CD6C5B")
++TR_COLORS <- apply(col2rgb(TR_HEX), 2, paste, collapse = ",")
++# viridis(8), written by tenote before the colours were unified with the plot;
++# kept so that the period bin can still be recovered from an old BED's itemRgb
++TR_COLORS_OLD <- c("68,1,84", "70,51,127", "54,92,141", "39,127,142",
++                   "31,161,135", "74,193,109", "160,218,57", "253,231,37")
+ 
+ # Parse a FasTAN .1ano file with ONEview.  Returns chrom, start, end (0-based
+ # half-open, scaffold coordinates), period (estimated unit size) and div
+@@ -426,11 +436,11 @@ load_te_colors <- function(file) {
+   pal[]
+ }
+ 
++# One colour per top-level class (LINE, SINE, LTR, DNA, ...), the same as in
++# plot_te_content.R; families of a class (LINE/L1, LINE/RTE) share its colour.
+ te_color <- function(cls, pal) {
+-  key <- cls
+-  col <- pal$rgb[match(key, pal$class)]
+-  top <- sub("/.*$", "", cls)                    # fall back to the class
+-  miss <- is.na(col); col[miss] <- pal$rgb[match(top[miss], pal$class)]
++  top <- sub("/.*$", "", cls)
++  col <- pal$rgb[match(top, pal$class)]
+   miss <- is.na(col); col[miss] <- pal$rgb[match("Other", pal$class)]
+   col
+ }
+diff --git a/README.md b/README.md
+index 8d4cd47..3b2e09f 100644
+--- a/README.md
++++ b/README.md
+@@ -69,9 +69,9 @@ or Dfam exports.
+ 
+ | file | content |
+ |---|---|
+-| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) using the 8-colour viridis palette. |
++| `PREFIX.tandem.bed` | FasTAN tandem arrays, BED9. The name field holds `TRn;period=;bin=;div=`. The score is 10 × % identity between consecutive units. `itemRgb` is set by period bin (1-10, 11-50, 51-100, 101-200, 201-400, 401-1000, 1001-3000, >3000) in brown-reds, one per bin, from very dark (1-10) to a medium red (>3000). These are the colours of the plot. |
+ | `PREFIX.te.tsv` | RepeatMasker `.out`-like table: `score perc_div perc_del perc_ins seqid q_start q_end q_left strand repeat_name class_family r_start r_end r_left ID in_tandem_repeat`. Coordinates are 1-based and inclusive, with start < end on both genome and TE. The strand column is `+` or `-`. `in_tandem_repeat` gives the TR ID(s) **fully containing** the fragment, or `.` (partial overlaps are not flagged). Fragments of one copy share an `ID`. |
+-| `PREFIX.te.bed` | BED9, `itemRgb` by TE class using RepeatMasker's own class palette (from `util/createRepeatLandscape.pl`; DNA red, LTR green, LINE blue, SINE purple, RC magenta, Unknown grey). TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
++| `PREFIX.te.bed` | BED9, `itemRgb` by top-level TE class, with the same colours as `plot_te_content.R` (LINE dark blue, SINE light blue, LTR green, DNA orange, RC yellow, PLE purple, Retroposon dark teal, Maverick magenta, Unknown grey; all in `data/te_class_colors.tsv`). Families of a class share its colour. The colours were chosen to stay distinguishable from each other and from the tandem-repeat colours under red-green colour blindness. TE fragments fully inside a tandem repeat use the same colour at 70% transparency, pre-blended with white (see below). |
+ | `PREFIX.te.gff3` | GFF3 `dispersed_repeat` features with `Target`, `class`, `perc_div`, `in_tandem_repeat` and `color` attributes (`#RRGGBB`, faded like the BED for TEs inside tandem repeats). |
+ | `PREFIX.summary.tsv` | bp and counts per TE class and per tandem-repeat period bin (the bp of each bin sums the arrays; FasTAN arrays can overlap, and the `TOTAL` lines are unions). |
+ 
+@@ -85,7 +85,7 @@ Rscript plot_te_content.R -a genome.fa.gz -g out/myGenome.te.gff3 -t out/myGenom
+ 
+ The plot shows each chromosome as a bar. Its windows (`-w`, default 200 kb)
+ are filled with the % of bases annotated as each TE class, stacked, in
+-RepeatMasker colours. All non-chromosome sequences are joined into one
++the colours of the BED/GFF files. All non-chromosome sequences are joined into one
+ "Unplaced" bar. Side panels give, per class, the % of the genome, the total Mb
+ and the share of the class lying in unplaced sequence. A `.windows.tsv` beside
+ the image holds the per-window percentages.
+@@ -107,10 +107,9 @@ the image holds the per-window percentages.
+   not annotated) with a table of its largest categories (% and Mb, tandem
+   repeats merged as "TR"); total Mb per class, with tandem repeats as one
+   stacked "TRs" column; and two pies with tables for the chromosomes and for
+-  the unplaced sequence. Plot colours are the GFF/BED class colours with SINE
+-  and PLE swapped, RC in yellow and DNA in orange (#F28C00); tandem-repeat
+-  bins go from very dark red (1-10) through bright red (101-200) to light red
+-  (>1000).
++  the unplaced sequence. Plot colours are those of tenote's GFF/BED files: TE
++  classes from `data/te_class_colors.tsv`; tandem-repeat bins from very dark
++  brown-red (1-10) to red (>1000, drawn in the BED's 1001-3000 colour).
+ - **Tandem repeats (`-t PREFIX.tandem.bed`, optional):** FasTAN arrays are
+   added as extra categories, one per period bin of the BED (1-10 ... 401-1000
+   bp), with the BED's two longest bins (1001-3000, >3000) merged into >1000. The bin is read from `period=` in the name
+diff --git a/data/te_class_colors.tsv b/data/te_class_colors.tsv
+index ec63538..938d403 100644
+--- a/data/te_class_colors.tsv
++++ b/data/te_class_colors.tsv
+@@ -1,72 +1,20 @@
+ class	color
+-Unknown	#999999
+-Other	#4D4D4D
+-DNA/Academ	#FF0000
+-DNA/CMC	#FF200B
+-DNA/Crypton	#FF3115
+-DNA/Ginger	#FF3D1E
+-DNA/Harbinger	#FF4825
+-DNA/hAT	#FF512D
+-DNA/Kolobok	#FF5A34
+-DNA/Maverick	#FF623B
+-DNA	#FF6A42
+-DNA/Merlin	#FF7149
+-DNA/MULE	#FF7850
+-DNA/P	#FF7F57
+-DNA/PiggyBac	#FF865E
+-DNA/Sola	#FF8D65
+-DNA/TcMar	#FF936C
+-DNA/Transib	#FF9972
+-DNA/Zator	#FF9F79
+-DNA/Dada	#FFCFBC
+-RC/Helitron	#FF00FF
+-LTR/DIRS	#006400
+-LTR/Ngaro	#197214
+-LTR/Pao	#2A8024
+-LTR/Copia	#3A8F33
+-LTR/Gypsy	#489E42
+-LTR/ERVL	#57AE51
+-LTR	#65BD61
+-LTR/ERV1	#73CD70
+-LTR/ERV	#81DD80
+-LTR/ERVK	#90ED90
+-LINE/L1	#00008B
+-LINE	#251792
+-LINE/RTE	#38299A
+-LINE/CR1	#483AA2
+-LINE/Rex-Babar	#554BAA
+-LINE/L2	#625CB1
+-LINE/Proto2	#6E6DB9
+-LINE/LOA	#797EC0
+-LINE/R1	#848FC8
+-LINE/Jockey-I	#8FA1CF
+-LINE/Dong-R4	#99B3D7
+-LINE/R2	#A3C5DE
+-LINE/CRE	#C1D9FF
+-PLE	#ACD8E5
+-Retroposon/SVA	#FF4D4D
+-SINE	#9F1FF0
+-SINE/5S	#A637F1
+-SINE/7SL	#AD49F2
+-SINE/Alu	#B358F3
+-SINE/tRNA	#B966F4
+-SINE/tRNA-Alu	#BF74F4
+-SINE/tRNA-RTE	#C481F5
+-SINE/RTE	#C98EF6
+-SINE/Deu	#CE9BF7
+-SINE/tRNA-V	#D3A7F7
+-SINE/MIR	#D7B4F8
+-SINE/U	#DFCDF9
+-SINE/tRNA-7SL	#E2D9F9
+-SINE/tRNA-CR1	#E5E5F9
+-LTR/Ty3	#489E42
+-LTR/Bel-Pao	#2A8024
+-RC	#FF00FF
+-Retroposon	#FF4D4D
+-Satellite	#CCCC52
+-Simple_repeat	#FFFF66
+-Low_complexity	#666629
+-rRNA	#99993D
+-tRNA	#99993D
+-snRNA	#99993D
+-scRNA	#99993D
++LINE	#3325B8
++SINE	#69CFF5
++LTR	#5AC061
++DNA	#FF8B00
++RC	#F6D404
++PLE	#9A36DE
++Retroposon	#024F4E
++Maverick	#C81F8A
++Unknown	#9A9A9A
++Other	#5F5F5F
++Satellite	#AAAA54
++Simple_repeat	#D5D691
++Low_complexity	#67672D
++rRNA	#8B8B3E
++tRNA	#8B8B3E
++snRNA	#8B8B3E
++scRNA	#8B8B3E
++srpRNA	#8B8B3E
++ARTEFACT	#5F5F5F
+diff --git a/plot_te_content.R b/plot_te_content.R
+index 11af156..42d32bf 100755
+--- a/plot_te_content.R
++++ b/plot_te_content.R
+@@ -5,7 +5,7 @@
+ #   plot_te_content.R -a assembly.fa[.gz] -g annotation.gff3 -o out.png [options]
+ #
+ # Draws every chromosome as a bar whose windows (default 200 kb) are filled by
+-# the % of bases annotated as each TE class (stacked, RepeatMasker colours);
++# the % of bases annotated as each TE class (stacked, same colours as the BED/GFF3);
+ # all non-chromosome sequences are concatenated into one "Unplaced" bar.  Three
+ # side panels give, per class, the % of the genome, the total Mb and the % of
+ # the class that lies in unplaced sequence.  A per-window table is also written.
+@@ -271,6 +271,7 @@ read_tandem <- function(f) {
+                                             sub(".*period=([0-9.]+).*", "\\1", nm), NA)))
+   b <- tr_bin(per)
+   k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS)
++  k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS_OLD)   # BEDs from older tenote versions
+   b[!is.na(b) & b > length(PLOT_TR_LABELS)] <- length(PLOT_TR_LABELS)   # 1001-3000 + >3000 -> >1000
+   msg(sprintf("%d tandem repeats; period bin from: name %d, itemRgb %d, unknown %d",
+               nrow(t), sum(!is.na(per)), sum(is.na(per) & !is.na(b)), sum(is.na(b))))
+@@ -383,18 +384,11 @@ main <- function() {
+   wc <- ov[, .(bp = sum(bp)), by = .(row, wstart, wend, wlen, class)]
+   wc[, pct := round(100 * bp / wlen, 3)]
+ 
+-  pal <- fread(PALETTE)
+-  # plot palette: the TE class colours of the GFF/BED, with SINE and PLE
+-  # swapped, RC in yellow and DNA in a yellower orange (away from the reds); tandem-repeat bins in reds, from very dark
+-  # (short periods) through bright red (101-200) to very light (>3000)
+-  pal[class == "SINE", color := "#ACD8E5"]
+-  pal[class == "PLE", color := "#9F1FF0"]
+-  pal[class == "RC", color := "#F5D000"]
+-  pal[class == "DNA", color := "#F28C00"]
++  # one palette for the plot and for tenote's BED/GFF3: TE classes from
++  # data/te_class_colors.tsv, tandem-repeat bins from TR_HEX (R/core.R)
++  pal <- fread(PALETTE, sep = "\t", header = TRUE)
+   cols <- pal$color[match(classes, pal$class)]
+-  # (the light half keeps a red hue, so it does not drift towards DNA's orange)
+-  trc <- c("#4A0008", "#79000E", "#AC0010", "#E3000F",     # 1-10 ... 101-200
+-           "#CD545B", "#E4868A", "#F2BDC0")                # 201-400, 401-1000, >1000
++  trc <- TR_HEX[seq_along(PLOT_TR_LABELS)]
+   k <- match(classes, paste("TR", PLOT_TR_LABELS))
+   cols[!is.na(k)] <- trc[k[!is.na(k)]]
+   cols[is.na(cols)] <- "#888888"
+@@ -465,7 +459,7 @@ main <- function() {
+   # pie, the values of its largest categories (all tandem repeats as one "TR").
+   NA_COL <- BG_COL
+   pie_cols <- c(cols, "Not annotated" = NA_COL)
+-  TR_SWATCH <- "#E3000F"
++  TR_SWATCH <- TR_HEX[5]      # a mid step of the tandem-repeat ramp stands for all bins
+   make_pie <- function(bp, total, title, text_size = 2.6, n_top = 8) {
+     d <- data.table(class = names(bp), bp = as.numeric(bp))[bp > 0]
+     d[, pct := 100 * bp / total]

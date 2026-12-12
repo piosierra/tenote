@@ -5,7 +5,7 @@
 #   plot_te_content.R -a assembly.fa[.gz] -g annotation.gff3 -o out.png [options]
 #
 # Draws every chromosome as a bar whose windows (default 200 kb) are filled by
-# the % of bases annotated as each TE class (stacked, RepeatMasker colours);
+# the % of bases annotated as each TE class (stacked, same colours as the BED/GFF3);
 # all non-chromosome sequences are concatenated into one "Unplaced" bar.  Three
 # side panels give, per class, the % of the genome, the total Mb and the % of
 # the class that lies in unplaced sequence.  A per-window table is also written.
@@ -271,6 +271,7 @@ read_tandem <- function(f) {
                                             sub(".*period=([0-9.]+).*", "\\1", nm), NA)))
   b <- tr_bin(per)
   k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS)
+  k <- is.na(b); b[k] <- match(rgb[k], TR_COLORS_OLD)   # BEDs from older tenote versions
   b[!is.na(b) & b > length(PLOT_TR_LABELS)] <- length(PLOT_TR_LABELS)   # 1001-3000 + >3000 -> >1000
   msg(sprintf("%d tandem repeats; period bin from: name %d, itemRgb %d, unknown %d",
               nrow(t), sum(!is.na(per)), sum(is.na(per) & !is.na(b)), sum(is.na(b))))
@@ -383,18 +384,11 @@ main <- function() {
   wc <- ov[, .(bp = sum(bp)), by = .(row, wstart, wend, wlen, class)]
   wc[, pct := round(100 * bp / wlen, 3)]
 
-  pal <- fread(PALETTE)
-  # plot palette: the TE class colours of the GFF/BED, with SINE and PLE
-  # swapped, RC in yellow and DNA in a yellower orange (away from the reds); tandem-repeat bins in reds, from very dark
-  # (short periods) through bright red (101-200) to very light (>3000)
-  pal[class == "SINE", color := "#ACD8E5"]
-  pal[class == "PLE", color := "#9F1FF0"]
-  pal[class == "RC", color := "#F5D000"]
-  pal[class == "DNA", color := "#F28C00"]
+  # one palette for the plot and for tenote's BED/GFF3: TE classes from
+  # data/te_class_colors.tsv, tandem-repeat bins from TR_HEX (R/core.R)
+  pal <- fread(PALETTE, sep = "\t", header = TRUE)
   cols <- pal$color[match(classes, pal$class)]
-  # (the light half keeps a red hue, so it does not drift towards DNA's orange)
-  trc <- c("#4A0008", "#79000E", "#AC0010", "#E3000F",     # 1-10 ... 101-200
-           "#CD545B", "#E4868A", "#F2BDC0")                # 201-400, 401-1000, >1000
+  trc <- TR_HEX[seq_along(PLOT_TR_LABELS)]
   k <- match(classes, paste("TR", PLOT_TR_LABELS))
   cols[!is.na(k)] <- trc[k[!is.na(k)]]
   cols[is.na(cols)] <- "#888888"
@@ -465,7 +459,7 @@ main <- function() {
   # pie, the values of its largest categories (all tandem repeats as one "TR").
   NA_COL <- BG_COL
   pie_cols <- c(cols, "Not annotated" = NA_COL)
-  TR_SWATCH <- "#E3000F"
+  TR_SWATCH <- TR_HEX[5]      # a mid step of the tandem-repeat ramp stands for all bins
   make_pie <- function(bp, total, title, text_size = 2.6, n_top = 8) {
     d <- data.table(class = names(bp), bp = as.numeric(bp))[bp > 0]
     d[, pct := 100 * bp / total]

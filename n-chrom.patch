@@ -1,0 +1,88 @@
+diff --git a/README.md b/README.md
+index ff07844..8d4cd47 100644
+--- a/README.md
++++ b/README.md
+@@ -100,7 +100,9 @@ the image holds the per-window percentages.
+   Unlocalized/unplaced scaffolds and organelles are excluded. Without such
+   headers, they are found from the name of the longest sequence (chr1..chrX,
+   SUPER_1..SUPER_Z, OZ287764.1, 1..X). The chosen set is printed;
+-  `--chrom-regex` overrides it.
++  `--chrom-regex` overrides it, and so does `--n-chrom INT`, which takes
++  exactly the first INT sequences of the assembly (in file order) as
++  chromosomes and puts all the others in "Unplaced".
+ - **Panels on the right:** a pie of genome content by class (light grey =
+   not annotated) with a table of its largest categories (% and Mb, tandem
+   repeats merged as "TR"); total Mb per class, with tandem repeats as one
+diff --git a/plot_te_content.R b/plot_te_content.R
+index 0dd159b..11af156 100755
+--- a/plot_te_content.R
++++ b/plot_te_content.R
+@@ -43,6 +43,9 @@ Usage: plot_te_content.R -a <assembly.fa[.gz]> -g <TEs.gff3> -o <plot.png> [opti
+   -w, --window BP       window size [200000]
+       --title STR       plot title [assembly file name]
+       --chrom-regex RE  sequences matching RE are chromosomes (overrides the heuristic)
++      --n-chrom INT     the first INT sequences of the assembly, in file order, are
++                        the chromosomes; all the others go to 'Unplaced' (overrides
++                        the heuristic; cannot be combined with --chrom-regex)
+       --exclude LIST    comma-separated classes to ignore
+                         [Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT]
+       --width IN        image width in inches [14]
+@@ -57,7 +60,7 @@ OZ287764.1, ENA|OZ287764|OZ287764.1, 1..X). Mitochondria and plastids (M, MT,
+ chrM, Pt, ...) are excluded. If every sequence of a large assembly (> 50) matches,
+ as in scaffold-level assemblies, sequences >= 10% of the longest are used. All
+ other sequences form the 'Unplaced' bar. The chosen regex and sequences are
+-printed; use --chrom-regex to override.
++printed; use --chrom-regex or --n-chrom to override.
+ 
+ Every base is counted once, so the stacked bars never exceed 100%: a base in a
+ tandem repeat (-t) counts only as tandem repeat, even if it is also annotated
+@@ -77,7 +80,8 @@ parse_args <- function(a) {
+             exclude = "Simple_repeat,Low_complexity,Satellite,rRNA,tRNA,snRNA,scRNA,srpRNA,ARTEFACT")
+   key <- c("-a" = "assembly", "--assembly" = "assembly", "-g" = "gff", "--gff" = "gff",
+            "-o" = "out", "--out" = "out", "-t" = "tandem", "--tandem" = "tandem", "-w" = "window", "--window" = "window",
+-           "--title" = "title", "--chrom-regex" = "chrom_regex", "--exclude" = "exclude",
++           "--title" = "title", "--chrom-regex" = "chrom_regex", "--n-chrom" = "n_chrom",
++           "--exclude" = "exclude",
+            "--width" = "width")
+   i <- 1
+   while (i <= length(a)) {
+@@ -90,6 +94,12 @@ parse_args <- function(a) {
+     if (!is.null(o[[r]]) && !file.exists(o[[r]]))
+       stop("--", r, " file not found: ", o[[r]], call. = FALSE)
+   o$window <- as.numeric(o$window); o$width <- as.numeric(o$width)
++  if (!is.null(o$n_chrom)) {
++    if (!is.null(o$chrom_regex)) stop("use either --n-chrom or --chrom-regex, not both", call. = FALSE)
++    if (!grepl("^[0-9]+$", o$n_chrom) || as.numeric(o$n_chrom) < 1)
++      stop("--n-chrom must be a whole number >= 1, got: ", o$n_chrom, call. = FALSE)
++    o$n_chrom <- as.numeric(o$n_chrom)
++  }
+   o$exclude <- trimws(strsplit(o$exclude, ",")[[1]])
+   if (is.null(o$title)) o$title <- sub("(_genomic)?\\.(fa|fna|fasta)(\\.gz)?$", "", basename(o$assembly))
+   o
+@@ -115,8 +125,16 @@ seq_lengths <- function(asm) {
+ # ---------------------------------------------------------------------------
+ # which sequences are chromosomes
+ # ---------------------------------------------------------------------------
+-pick_chromosomes <- function(l, regex = NULL) {
++pick_chromosomes <- function(l, regex = NULL, n_chrom = NULL) {
+   l[, label := seq]
++  if (!is.null(n_chrom)) {
++    # exactly the first n_chrom sequences, in the order of the assembly file
++    if (n_chrom > nrow(l))
++      warning("--n-chrom ", n_chrom, " is more than the ", nrow(l),
++              " sequences in the assembly; all are shown as chromosomes", call. = FALSE)
++    return(list(is_chr = seq_len(nrow(l)) <= n_chrom,
++                how = sprintf("--n-chrom %d: first sequences of the assembly", n_chrom)))
++  }
+   if (!is.null(regex)) {
+     is_chr <- grepl(regex, l$seq, perl = TRUE)
+     return(list(is_chr = is_chr, how = paste0("--chrom-regex '", regex, "'")))
+@@ -286,7 +304,7 @@ union_by <- function(x, by) {
+ main <- function() {
+   o <- parse_args(commandArgs(TRUE))
+   l <- seq_lengths(o$assembly)
+-  pc <- pick_chromosomes(l, o$chrom_regex)
++  pc <- pick_chromosomes(l, o$chrom_regex, o$n_chrom)
+   l[, is_chr := pc$is_chr]
+   msg(sprintf("%d chromosomes (%s); %d sequences (%.1f Mb) as Unplaced",
+               sum(l$is_chr), pc$how, sum(!l$is_chr), sum(l$len[!l$is_chr]) / 1e6))
