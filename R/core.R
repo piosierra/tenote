@@ -438,6 +438,7 @@ write_te_table <- function(h, file) {
                r_start = as.integer(ts + 1), r_end = as.integer(te),
                r_left = as.integer(tlen - te), ID = id,
                in_tandem_repeat = in_tandem)]
+  if ("copy_type" %in% names(h)) out[, copy_type := h$copy_type]   # only with --pantera
   fwrite(out, file, sep = "\t", quote = FALSE, scipen = 50)
   invisible(out)
 }
@@ -512,6 +513,7 @@ write_te_gff <- function(h, file, pal, source = "tenote") {
                              ";class=", gff_escape(te_class),
                              ";perc_div=", pdiv,
                              ";in_tandem_repeat=", in_tandem,
+                             if ("copy_type" %in% names(h)) paste0(";copy_type=", copy_type),
                              ";color=", hex))]
   con <- file(file, "w")
   writeLines("##gff-version 3", con)
@@ -686,4 +688,80 @@ write_igv_session <- function(file, genome, te_bed, tr_bed) {
     '    </Panel>',
     '</Session>'), file)
   invisible(g)
+}
+
+# ---- panteraGA run folder (-p) ---------------------------------------------
+# The library and the stats file of a panteraGA run folder.
+pantera_files <- function(dir) {
+  if (!dir.exists(dir)) stop("--pantera: not a folder: ", dir, call. = FALSE)
+  lib <- list.files(dir, pattern = "-pantera-final\\.fa$", full.names = TRUE)
+  if (length(lib) != 1)
+    stop("--pantera: expected one *-pantera-final.fa in ", dir, ", found ", length(lib),
+         if (length(lib)) paste0(" (", paste(basename(lib), collapse = ", "), ")"), call. = FALSE)
+  stats <- sub("\\.fa$", ".stats.tsv", lib)
+  if (!file.exists(stats)) stop("--pantera: no ", basename(stats), " in ", dir, call. = FALSE)
+  list(library = lib, stats = stats)
+}
+# name, length and terminal repeat (LTR or TIR) of each element
+read_pantera_stats <- function(file) {
+  st <- fread(file, sep = "\t", quote = "", header = TRUE)
+  need <- c("name", "TE_len", "struct_type", "struct_len", "left_gap", "right_gap")
+  if (length(miss <- setdiff(need, names(st))))
+    stop(basename(file), " lacks the column(s) ", paste(miss, collapse = ", "), call. = FALSE)
+  num <- function(x) fcoalesce(suppressWarnings(as.numeric(x)), 0)
+  st[, .(name = as.character(name), TE_len = as.numeric(TE_len),
+         struct_type = fcoalesce(as.character(struct_type), ""),
+         struct_len = num(struct_len), left_gap = num(left_gap), right_gap = num(right_gap))]
+}
+# Adds 'copy_type' to the TE fragments: what each copy (the fragments sharing an
+# id) keeps of its consensus.
+#   full_length        reaches both ends and covers >= min_cover of the consensus
+#   internal_deletion  reaches both ends, covers less
+#   5_truncated        reaches the 3' end only (the usual LINE copy)
+#   3_truncated        reaches the 5' end only
+#   internal_fragment  reaches neither end
+# and, for elements with terminal LTRs in the stats, copies that lie within
+# one LTR:
+#   solo_LTR           covers >= min_cover of the LTR, and no other copy of the
+#                      element lies within 'flank' bp
+#   LTR_fragment       the other ones: a shorter piece, or an LTR beside other
+#                      pieces of the element (a broken-up copy)
+# The two LTRs of an element are alike, so which one such a copy is placed on
+# says nothing.
+# An end is reached within max(end_tol, 2% of the consensus) bp.  A terminal
+# repeat counts as terminal when its gaps to the ends are <= term_gap bp, as in
+# panteraGA.  Elements missing in the stats get ".".
+add_copy_type <- function(h, st, end_tol = 20, min_cover = 0.8, flank = 1000, term_gap = 8) {
+  h <- copy(h)
+  if (nrow(h) == 0) { h[, copy_type := character()]; return(h) }
+  h[, row := .I]
+  # bp of the consensus covered by each copy (union of its fragments)
+  x <- h[order(id, ts, te), .(id, ts, te)]
+  x[, prev := shift(cummax(te), fill = -Inf), by = id]
+  cp <- x[, .(a = min(ts), b = max(te), cov = sum(pmax(0, te - pmax(ts, prev)))), by = id]
+  one <- h[, .(chrom = chrom[1], lo = min(qs), hi = max(qe), te_name = te_name[1],
+               key = paste0(te_name[1], "#", te_class[1]), L = tlen[1]), by = id]
+  cp <- one[cp, on = "id"]
+  k <- match(cp$key, st$name)
+  cp[, tol := pmax(end_tol, 0.02 * L)]
+  cp[, `:=`(has5 = a <= tol, has3 = b >= L - tol)]
+  cp[, type := fifelse(has5 & has3, fifelse(cov >= min_cover * L, "full_length", "internal_deletion"),
+                fifelse(has3, "5_truncated", fifelse(has5, "3_truncated", "internal_fragment")))]
+  # copies that are one LTR and nothing else
+  cp[, `:=`(sl = st$struct_len[k], lg = st$left_gap[k], rg = st$right_gap[k])]
+  cp[, ltr := !is.na(k) & st$struct_type[k] == "LTR" & sl > 0 & lg <= term_gap & rg <= term_gap]
+  cp[is.na(ltr), ltr := FALSE]
+  cp[, inltr := ltr & ((a >= lg - tol & b <= lg + sl + tol) | (a >= L - rg - sl - tol & b <= L - rg + tol))]
+  cp[inltr == TRUE, type := "LTR_fragment"]
+  cp[, cand := inltr & (b - a) >= min_cover * sl]
+  if (any(cp$cand)) {
+    q <- cp[cand == TRUE, .(chrom, te_name, lo = lo - flank, hi = hi + flank, cid = id)]
+    nb <- h[q, on = .(chrom, te_name, qs < hi, qe > lo), nomatch = NULL, allow.cartesian = TRUE,
+            .(cid, id = x.id)][id != cid]
+    cp[cand == TRUE & !id %in% nb$cid, type := "solo_LTR"]
+  }
+  cp[is.na(k), type := "."]
+  h[, copy_type := cp$type[match(id, cp$id)]]
+  setorder(h, row); h[, row := NULL]
+  h[]
 }

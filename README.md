@@ -66,6 +66,34 @@ tenote -g genome.fa.gz -l TElib.fa -o out/myGenome -t 32 \
 Library headers should be `name#Class/Family`, as in RepeatModeler, Pantera
 or Dfam exports.
 
+### With a panteraGA run folder (`-p`)
+
+```bash
+tenote -g genome.fa.gz -p pantera_output/ -o out/myGenome
+```
+
+`-p, --pantera DIR` replaces `-l`. tenote takes the library of the run
+(`*-pantera-final.fa`) and reads the terminal repeats of each element from its
+stats file (`*-pantera-final.stats.tsv`). Every TE copy (the fragments that
+share an `ID`) then gets a `copy_type`, written as a last column of
+`PREFIX.te.tsv` and as an attribute in `PREFIX.te.gff3`:
+
+| `copy_type` | the copy ... |
+|---|---|
+| `full_length` | reaches both ends of the consensus and covers at least 80% of it |
+| `internal_deletion` | reaches both ends, but covers less than 80% |
+| `5_truncated` | reaches the 3' end only (the usual LINE copy) |
+| `3_truncated` | reaches the 5' end only |
+| `internal_fragment` | reaches neither end |
+| `solo_LTR` | lies within one LTR of an element with terminal LTRs, covers at least 80% of the LTR, and has no other copy of the element within 1 kb |
+| `LTR_fragment` | lies within one LTR but is not a solo LTR: a shorter piece, or an LTR next to other pieces of the element |
+
+An end counts as reached within 20 bp, or 2% of the consensus if that is
+more. Types are given per copy as tenote chains it: a copy with a deletion
+too long to be chained (`--chain-indel`) is two copies, a `3_truncated` and a
+`5_truncated` one. Nothing else changes: the annotation is the one `-l` gives
+with the same library, and without `-p` the outputs have no `copy_type`.
+
 ## Outputs
 
 | file | content |

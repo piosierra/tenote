@@ -28,10 +28,15 @@ PALETTE  <- file.path(SCRIPT_DIR, "data", "te_class_colors.tsv")
 usage <- function() {
   cat("
 Usage: tenote -g <genome.fa[.gz]> -l <TE_library.fa[.gz]> -o <out_prefix> [options]
+       tenote -g <genome.fa[.gz]> -p <panteraGA_run_folder> -o <out_prefix> [options]
 
 Required
   -g, --genome FILE        genome assembly (FASTA, may be gzipped)
   -l, --library FILE       TE library (FASTA; headers name#Class/Family)
+  -p, --pantera DIR        instead of -l: the output folder of a panteraGA run.
+                           Its library (*-pantera-final.fa) is used, and its
+                           stats file adds a copy_type to every TE copy
+                           (full_length, solo_LTR, 5_truncated, ...)
   -o, --out PREFIX         output prefix
 
 Performance
@@ -85,6 +90,7 @@ parse_args <- function(a) {
             chain_gap = 500L, chain_indel = 300L,
             min_frag = 20L, keep = FALSE, colorblind = FALSE, workdir = NULL)
   key <- c("-g" = "genome", "--genome" = "genome", "-l" = "library",
+           "-p" = "pantera", "--pantera" = "pantera",
            "--library" = "library", "-o" = "out", "--out" = "out",
            "-t" = "threads", "--threads" = "threads", "-j" = "jobs",
            "--jobs" = "jobs", "--chunk-size" = "chunk_size",
@@ -104,6 +110,11 @@ parse_args <- function(a) {
     if (!k %in% names(key) || i == length(a)) { usage(); stop("bad or incomplete argument: ", k) }
     o[[key[[k]]]] <- a[i + 1]; i <- i + 2
   }
+  if (!is.null(o$pantera)) {
+    if (!is.null(o$library)) { usage(); stop("give either --library or --pantera, not both") }
+    pf <- pantera_files(o$pantera)
+    o$library <- pf$library; o$pantera_stats <- pf$stats
+  } else if (is.null(o$library)) { usage(); stop("missing required argument --library (or --pantera)") }
   for (r in c("genome", "library", "out"))
     if (is.null(o[[r]])) { usage(); stop("missing required argument --", r) }
   for (n in c("threads", "jobs", "min_aln_len", "min_chain", "chain_break",
@@ -154,7 +165,7 @@ check_workdir <- function(o) {
   fp_file <- file.path(o$workdir, "run_fingerprint.txt")
   finfo <- function(f) { i <- file.info(f); sprintf("%s|%.0f|%s", f, i$size, format(i$mtime)) }
   bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF"))
-  keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out"))
+  keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out", "pantera", "pantera_stats"))
   opts <- vapply(keep, function(n) paste(format(o[[n]]), collapse = ","), "")
   fp <- c(paste("genome", finfo(o$genome)), paste("library", finfo(o$library)),
           paste("bin", vapply(bins, finfo, "")), paste("opt", keep, opts))
@@ -470,6 +481,13 @@ main <- function() {
   te[, hit_key := paste(ck, chain)]; te[, ck := NULL]
   setorder(te, chrom, qs, qe)
   te[, id := match(hit_key, unique(hit_key))]
+  if (!is.null(o$pantera_stats)) {
+    te <- add_copy_type(te, read_pantera_stats(o$pantera_stats))
+    n <- te[, .(copy_type = copy_type[1]), by = id][, .N, by = copy_type]
+    cnt <- function(v) { k <- n[copy_type == v, N]; if (length(k)) k else 0L }
+    msg(sprintf("panteraGA stats: %d copies, %d full length, %d solo LTR%s", sum(n$N), cnt("full_length"),
+                cnt("solo_LTR"), if (cnt(".")) sprintf(" (%d of elements missing in the stats)", cnt(".")) else ""))
+  }
   pal <- load_te_colors(PALETTE, o$colorblind)
   set_tr_palette(o$colorblind)
   write_tr_bed(tr, paste0(o$out, ".tandem.bed"))
