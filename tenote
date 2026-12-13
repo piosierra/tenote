@@ -477,6 +477,11 @@ main <- function() {
   write_te_bed(te, paste0(o$out, ".te.bed"), pal)
   write_te_gff(te, paste0(o$out, ".te.gff3"), pal)
   s <- write_summary(te, tr, seqlen, paste0(o$out, ".summary.tsv"))
+  igv <- write_igv_session(paste0(o$out, ".igv.xml"), o$genome,
+                           paste0(o$out, ".te.bed"), paste0(o$out, ".tandem.bed"))
+  if (!is.null(igv$todo))
+    msg("IGV session: IGV cannot read this genome file as it is; before opening ",
+        basename(o$out), ".igv.xml run:  ", igv$todo)
   if (!o$keep) unlink(o$workdir, recursive = TRUE)
   msg(sprintf("done: %d tandem repeats, %d TE fragments, %.1f%% TE (union) in %.1f min",
               nrow(tr), nrow(te), s[category == "TOTAL_TE (union)", percent],

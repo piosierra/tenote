@@ -643,3 +643,47 @@ check_disk <- function(dir, genome) {
         "truncated files when the disk fills up")
   invisible(NULL)
 }
+
+# ---- IGV session ----------------------------------------------------------
+# TRUE for a BGZF (bgzip) file: gzip with a 'BC' extra field in the first block
+is_bgzf <- function(file) {
+  b <- tryCatch(readBin(file, "raw", 14L), error = function(e) raw(0))
+  length(b) == 14L && identical(b[1:4], as.raw(c(0x1f, 0x8b, 0x08, 0x04))) &&
+    identical(b[13:14], charToRaw("BC"))
+}
+xml_escape <- function(x) {
+  x <- gsub("&", "&amp;", x, fixed = TRUE); x <- gsub("<", "&lt;", x, fixed = TRUE)
+  x <- gsub(">", "&gt;", x, fixed = TRUE); gsub('"', "&quot;", x, fixed = TRUE)
+}
+# The genome file IGV should load, and what is still missing for that (NULL if
+# nothing).  IGV reads a plain FASTA (it makes the .fai itself) or a bgzip
+# FASTA with .fai and .gzi; it cannot read an ordinary gzip FASTA.
+igv_genome <- function(genome) {
+  if (!grepl("\\.gz$", genome)) return(list(path = genome, todo = NULL))
+  if (is_bgzf(genome)) {
+    ok <- file.exists(paste0(genome, ".fai")) && file.exists(paste0(genome, ".gzi"))
+    return(list(path = genome, todo = if (!ok) sprintf("samtools faidx %s", shQuote(genome))))
+  }
+  plain <- sub("\\.gz$", "", genome)
+  list(path = plain,
+       todo = if (!file.exists(plain)) sprintf("gzip -dc %s > %s", shQuote(genome), shQuote(plain)))
+}
+# Session file (File > Open Session in IGV) that loads the genome, the TE
+# track and the tandem-repeat track.  The tracks are given relative to the
+# session file, which lies beside them; the genome by its full path.
+write_igv_session <- function(file, genome, te_bed, tr_bed) {
+  g <- igv_genome(genome)
+  res <- c(te_bed, tr_bed); id <- xml_escape(basename(res))
+  nm <- c("TEs", "Tandem repeats"); mode <- c("EXPANDED", "COLLAPSED")
+  writeLines(c(
+    '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
+    sprintf('<Session genome="%s" locus="All" version="8">', xml_escape(g$path)),
+    '    <Resources>',
+    sprintf('        <Resource path="%s" type="bed"/>', id),
+    '    </Resources>',
+    '    <Panel name="FeaturePanel">',
+    sprintf('        <Track id="%s" name="%s" displayMode="%s" visible="true"/>', id, nm, mode),
+    '    </Panel>',
+    '</Session>'), file)
+  invisible(g)
+}
