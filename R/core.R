@@ -121,11 +121,12 @@ tr_bin <- function(period) {
 
 write_tr_bed <- function(tr, file, track_name = "FasTAN_tandem_repeats") {
   b <- tr_bin(tr$period)
+  # (rep(): a bare "." would make one line of empty fields when there are no tandem repeats)
   out <- tr[, .(chrom, start = as.integer(start), end = as.integer(end),
                 name = sprintf("%s;period=%s;bin=%s;div=%s", tr_id, period,
                                TR_LABELS[b], div),
                 score = as.integer(pmax(0, pmin(1000, round((100 - div) * 10)))),
-                strand = ".", thickStart = as.integer(start),
+                strand = rep(".", .N), thickStart = as.integer(start),
                 thickEnd = as.integer(end), itemRgb = TR_COLORS[b])]
   con <- file(file, "w")
   writeLines(sprintf('track name="%s" description="FasTAN tandem repeats coloured by period: %s" itemRgb="On"',
@@ -673,15 +674,19 @@ igv_genome <- function(genome) {
 # Session file (File > Open Session in IGV) that loads the genome, the TE
 # track and the tandem-repeat track.  The tracks are given relative to the
 # session file, which lies beside them; the genome by its full path.
-write_igv_session <- function(file, genome, te_bed, tr_bed) {
+# The TE track is the GFF3, not the BED: IGV colours it the same (its 'color'
+# attribute) and a click on a TE lists all its attributes (class, divergence,
+# position on the consensus, copy_type with --pantera).
+write_igv_session <- function(file, genome, te_gff, tr_bed) {
   g <- igv_genome(genome)
-  res <- c(te_bed, tr_bed); id <- xml_escape(basename(res))
+  res <- c(te_gff, tr_bed); id <- xml_escape(basename(res))
+  type <- c("gff3", "bed")
   nm <- c("TEs", "Tandem repeats"); mode <- c("EXPANDED", "COLLAPSED")
   writeLines(c(
     '<?xml version="1.0" encoding="UTF-8" standalone="no"?>',
     sprintf('<Session genome="%s" locus="All" version="8">', xml_escape(g$path)),
     '    <Resources>',
-    sprintf('        <Resource path="%s" type="bed"/>', id),
+    sprintf('        <Resource path="%s" type="%s"/>', id, type),
     '    </Resources>',
     '    <Panel name="FeaturePanel">',
     sprintf('        <Track id="%s" name="%s" displayMode="%s" visible="true"/>', id, nm, mode),

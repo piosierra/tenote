@@ -125,6 +125,9 @@ parse_args <- function(a) {
   sc <- as.numeric(strsplit(o$scoring, ",")[[1]])
   if (length(sc) != 4) stop("--scoring needs 4 comma separated numbers")
   o$scoring_v <- c(MA = sc[1], MI = sc[2], GO = sc[3], GE = sc[4])
+  for (r in c("genome", "library"))
+    if (!file.exists(o[[r]]) || dir.exists(o[[r]]))
+      stop(r, " file not found: ", o[[r]], " (looked in ", getwd(), ")", call. = FALSE)
   o$genome <- normalizePath(o$genome, mustWork = TRUE)
   o$library <- normalizePath(o$library, mustWork = TRUE)
   if (is.null(o$workdir)) o$workdir <- paste0(o$out, ".work")
@@ -496,7 +499,7 @@ main <- function() {
   write_te_gff(te, paste0(o$out, ".te.gff3"), pal)
   s <- write_summary(te, tr, seqlen, paste0(o$out, ".summary.tsv"))
   igv <- write_igv_session(paste0(o$out, ".igv.xml"), o$genome,
-                           paste0(o$out, ".te.bed"), paste0(o$out, ".tandem.bed"))
+                           paste0(o$out, ".te.gff3"), paste0(o$out, ".tandem.bed"))
   if (!is.null(igv$todo))
     msg("IGV session: IGV cannot read this genome file as it is; before opening ",
         basename(o$out), ".igv.xml run:  ", igv$todo)
