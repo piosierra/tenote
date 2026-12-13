@@ -439,7 +439,8 @@ write_te_table <- function(h, file) {
                r_start = as.integer(ts + 1), r_end = as.integer(te),
                r_left = as.integer(tlen - te), ID = id,
                in_tandem_repeat = in_tandem)]
-  if ("copy_type" %in% names(h)) out[, copy_type := h$copy_type]   # only with --pantera
+  for (v in intersect(c("copy_type", "domains", "n_domains"), names(h)))   # only with --pantera
+    set(out, j = v, value = h[[v]])
   fwrite(out, file, sep = "\t", quote = FALSE, scipen = 50)
   invisible(out)
 }
@@ -515,6 +516,7 @@ write_te_gff <- function(h, file, pal, source = "tenote") {
                              ";perc_div=", pdiv,
                              ";in_tandem_repeat=", in_tandem,
                              if ("copy_type" %in% names(h)) paste0(";copy_type=", copy_type),
+                             if ("domains" %in% names(h)) paste0(";domains=", domains, ";n_domains=", n_domains),
                              ";color=", hex))]
   con <- file(file, "w")
   writeLines("##gff-version 3", con)
@@ -705,7 +707,8 @@ pantera_files <- function(dir) {
          if (length(lib)) paste0(" (", paste(basename(lib), collapse = ", "), ")"), call. = FALSE)
   stats <- sub("\\.fa$", ".stats.tsv", lib)
   if (!file.exists(stats)) stop("--pantera: no ", basename(stats), " in ", dir, call. = FALSE)
-  list(library = lib, stats = stats)
+  domains <- sub("-final\\.fa$", "-domains.tsv", lib)
+  list(library = lib, stats = stats, domains = if (file.exists(domains)) domains)
 }
 # name, length and terminal repeat (LTR or TIR) of each element
 read_pantera_stats <- function(file) {
@@ -768,5 +771,58 @@ add_copy_type <- function(h, st, end_tol = 20, min_cover = 0.8, flank = 1000, te
   cp[is.na(k), type := "."]
   h[, copy_type := cp$type[match(id, cp$id)]]
   setorder(h, row); h[, row := NULL]
+  h[]
+}
+
+# Protein domains of the elements (<lib>-pantera-domains.tsv): name, domain,
+# start, end (1-based, inclusive, on the consensus).
+read_pantera_domains <- function(file) {
+  d <- fread(file, sep = "\t", quote = "", header = TRUE)
+  need <- c("name", "domain", "start", "end")
+  if (length(miss <- setdiff(need, names(d))))
+    stop(basename(file), " lacks the column(s) ", paste(miss, collapse = ", "), call. = FALSE)
+  d <- d[, .(name = as.character(name), domain = as.character(domain),
+             ds = as.numeric(start) - 1, de = as.numeric(end))]
+  d[!is.na(ds) & !is.na(de) & de > ds]
+}
+# Adds 'domains' and 'n_domains' to the TE fragments, per copy (the fragments
+# sharing an id):
+#   domains    the domains of its element that the copy spans, in consensus
+#              order (GAG,RT,INT); "." if none.  A domain is spanned when the
+#              copy aligns to >= min_cover of one of its hits on the consensus
+#   n_domains  spanned/known for the element (3/5); "." for an element with no
+#              domain in the file
+# This is about which part of the consensus the copy has, not about its own
+# sequence: a spanned domain can still carry stop codons or frameshifts.
+add_domains <- function(h, dom, min_cover = 0.8) {
+  h <- copy(h)
+  h[, `:=`(domains = ".", n_domains = ".")]
+  if (nrow(h) == 0 || nrow(dom) == 0) return(h[])
+  h[, key := paste0(te_name, "#", te_class)]
+  dom <- dom[name %chin% unique(h$key)]
+  if (nrow(dom) == 0) { h[, key := NULL]; return(h[]) }
+  dom[, hit := .I]
+  # known domains of each element, in consensus order
+  first <- dom[, .(pos = min(ds)), by = .(name, domain)][order(name, pos)]
+  known <- first[, .(n_known = .N), by = name]
+  # bp of each domain hit that each copy aligns to
+  ov <- dom[h[, .(id, key, ts, te)], on = .(name = key, ds < te, de > ts), nomatch = NULL,
+            allow.cartesian = TRUE, .(id, hit, domain, len = x.de - x.ds,
+                                      bp = pmin(x.de, i.te) - pmax(x.ds, i.ts))]
+  per <- ov[, .(frac = min(1, sum(bp) / len[1])), by = .(id, hit, domain)]
+  per <- per[frac >= min_cover, .(id, domain)]
+  per <- unique(per)
+  cp <- unique(h[, .(id, key)])
+  if (nrow(per)) {
+    per <- cp[per, on = "id"]
+    per <- first[per, on = .(name = key, domain)][order(id, pos)]
+    got <- per[, .(domains = paste(domain, collapse = ","), n = .N), by = id]
+    cp <- got[cp, on = "id"]
+  } else cp[, `:=`(domains = NA_character_, n = NA_integer_)]
+  cp <- known[cp, on = .(name = key)]
+  cp[, n_domains := fifelse(is.na(n_known), ".", paste0(fcoalesce(n, 0L), "/", n_known))]
+  cp[is.na(domains), domains := "."]
+  k <- match(h$id, cp$id)
+  h[, `:=`(domains = cp$domains[k], n_domains = cp$n_domains[k], key = NULL)]
   h[]
 }

@@ -75,7 +75,7 @@ tenote -g genome.fa.gz -p pantera_output/ -o out/myGenome
 `-p, --pantera DIR` replaces `-l`. tenote takes the library of the run
 (`*-pantera-final.fa`) and reads the terminal repeats of each element from its
 stats file (`*-pantera-final.stats.tsv`). Every TE copy (the fragments that
-share an `ID`) then gets a `copy_type`, written as a last column of
+share an `ID`) then gets a `copy_type`, written as an extra column of
 `PREFIX.te.tsv` and as an attribute in `PREFIX.te.gff3`:
 
 | `copy_type` | the copy ... |
@@ -88,11 +88,19 @@ share an `ID`) then gets a `copy_type`, written as a last column of
 | `solo_LTR` | lies within one LTR of an element with terminal LTRs, covers at least 80% of the LTR, and has no other copy of the element within 1 kb |
 | `LTR_fragment` | lies within one LTR but is not a solo LTR: a shorter piece, or an LTR next to other pieces of the element |
 
+If the folder has the domains file (`*-pantera-domains.tsv`), every copy
+also gets `domains`, the protein domains of its element that it spans, in
+consensus order (`GAG,RT,INT`, or `.`), and `n_domains`, spanned/known
+(`3/5`, or `.` for an element without domains). A domain is spanned when the
+copy aligns to at least 80% of one of its hits on the consensus. This says
+which part of the consensus the copy has, not whether the domain is intact in
+the copy: it can still carry stop codons or frameshifts.
+
 An end counts as reached within 20 bp, or 2% of the consensus if that is
 more. Types are given per copy as tenote chains it: a copy with a deletion
 too long to be chained (`--chain-indel`) is two copies, a `3_truncated` and a
 `5_truncated` one. Nothing else changes: the annotation is the one `-l` gives
-with the same library, and without `-p` the outputs have no `copy_type`.
+with the same library, and without `-p` the outputs have none of these fields.
 
 ## Outputs
 

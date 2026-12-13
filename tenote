@@ -34,9 +34,10 @@ Required
   -g, --genome FILE        genome assembly (FASTA, may be gzipped)
   -l, --library FILE       TE library (FASTA; headers name#Class/Family)
   -p, --pantera DIR        instead of -l: the output folder of a panteraGA run.
-                           Its library (*-pantera-final.fa) is used, and its
+                           Its library (*-pantera-final.fa) is used; its
                            stats file adds a copy_type to every TE copy
-                           (full_length, solo_LTR, 5_truncated, ...)
+                           (full_length, solo_LTR, 5_truncated, ...) and its
+                           domains file the protein domains the copy spans
   -o, --out PREFIX         output prefix
 
 Performance
@@ -113,7 +114,7 @@ parse_args <- function(a) {
   if (!is.null(o$pantera)) {
     if (!is.null(o$library)) { usage(); stop("give either --library or --pantera, not both") }
     pf <- pantera_files(o$pantera)
-    o$library <- pf$library; o$pantera_stats <- pf$stats
+    o$library <- pf$library; o$pantera_stats <- pf$stats; o$pantera_domains <- pf$domains
   } else if (is.null(o$library)) { usage(); stop("missing required argument --library (or --pantera)") }
   for (r in c("genome", "library", "out"))
     if (is.null(o[[r]])) { usage(); stop("missing required argument --", r) }
@@ -168,7 +169,7 @@ check_workdir <- function(o) {
   fp_file <- file.path(o$workdir, "run_fingerprint.txt")
   finfo <- function(f) { i <- file.info(f); sprintf("%s|%.0f|%s", f, i$size, format(i$mtime)) }
   bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF"))
-  keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out", "pantera", "pantera_stats"))
+  keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out", "pantera", "pantera_stats", "pantera_domains"))
   opts <- vapply(keep, function(n) paste(format(o[[n]]), collapse = ","), "")
   fp <- c(paste("genome", finfo(o$genome)), paste("library", finfo(o$library)),
           paste("bin", vapply(bins, finfo, "")), paste("opt", keep, opts))
@@ -490,6 +491,14 @@ main <- function() {
     cnt <- function(v) { k <- n[copy_type == v, N]; if (length(k)) k else 0L }
     msg(sprintf("panteraGA stats: %d copies, %d full length, %d solo LTR%s", sum(n$N), cnt("full_length"),
                 cnt("solo_LTR"), if (cnt(".")) sprintf(" (%d of elements missing in the stats)", cnt(".")) else ""))
+    if (is.null(o$pantera_domains)) msg("panteraGA domains: no *-pantera-domains.tsv in the folder, domains not added")
+    else {
+      te <- add_domains(te, read_pantera_domains(o$pantera_domains))
+      d <- te[, .(n = n_domains[1], d = domains[1]), by = id]
+      msg(sprintf("panteraGA domains: %d copies of elements with domains, %d span at least one, %d span all",
+                  sum(d$n != "."), sum(d$d != "."),
+                  sum(d$n != "." & vapply(strsplit(d$n, "/"), function(v) length(v) == 2 && v[1] == v[2], NA))))
+    }
   }
   pal <- load_te_colors(PALETTE, o$colorblind)
   set_tr_palette(o$colorblind)
