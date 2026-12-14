@@ -1,5 +1,5 @@
 #!/bin/bash
-# install_deps.sh -- build stock FastGA and FasTAN into <prefix>/bin
+# install_deps.sh -- build stock FastGA and FasTAN (and FasTEA) into <prefix>/bin
 # Usage: ./install_deps.sh [prefix=$PWD/deps]
 # Needs: git, gcc, make, zlib headers.  R (>= 4.0) with data.table must be
 # installed separately (apt: r-cran-data.table, conda: r-data.table, or CRAN).
@@ -21,5 +21,14 @@ cc -O2 -o "$PREFIX/bin/tenote_alnfilter" "$HERE/src/alnfilter.c" "$PREFIX/src/FA
 # tenote's C version of R/trim_paf.awk (same output, ~150x faster)
 cc -O2 -o "$PREFIX/bin/tenote_trimpaf" "$HERE/src/trimpaf.c" \
    || echo "warning: could not build tenote_trimpaf; tenote will trim with the much slower awk script" >&2
+# optional: FasTEA's TEaln, for tenote --aligner tealn (experimental)
+if [ "${TENOTE_FASTEA:-1}" = 1 ]; then
+  [ -d FASTEA ] || git clone https://github.com/c-zhou/FASTEA.git || true
+  if [ -d FASTEA ] && (cd FASTEA && make -j4); then
+    for f in TEaln TEano TEkit; do ln -sf "$PREFIX/src/FASTEA/$f" "$PREFIX/bin/$f"; done
+  else
+    echo "warning: could not build FasTEA; tenote --aligner tealn will not be available" >&2
+  fi
+fi
 echo
 echo "Done. Add to your PATH:  export PATH=$PREFIX/bin:\$PATH"

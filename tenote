@@ -52,6 +52,11 @@ Performance
 
 Search (FastGA runs with its own default settings, -i.7 -l100 -c85 -s1000,
         except -f, which is set from the library; these options override them)
+      --aligner A          fastga (default) or tealn: search with TEaln of
+                           FasTEA (github.com/c-zhou/FASTEA) instead of
+                           FastGA.  Experimental.  The FastGA options below
+                           are then ignored; TEaln runs with its defaults
+      --tealn-extra STR    additional TEaln options, e.g. '-n 3'
       --direction D        genome-lib (genome = FastGA source1, default) or
                            lib-genome (library = source1)
       --min-identity F     FastGA -i, minimum alignment similarity
@@ -85,6 +90,7 @@ Output
 
 parse_args <- function(a) {
   o <- list(threads = 8L, jobs = 1L, chunk_size = 0, direction = "genome-lib",
+            aligner = "fastga", tealn_extra = "",
             min_identity = NA, min_aln_len = NA, min_chain = NA,
             chain_break = NA, seed_freq = "auto",
             fastga_extra = "", scoring = "2,3,5,2", min_score = 50,
@@ -96,6 +102,7 @@ parse_args <- function(a) {
            "-t" = "threads", "--threads" = "threads", "-j" = "jobs",
            "--jobs" = "jobs", "--chunk-size" = "chunk_size",
            "--workdir" = "workdir", "--direction" = "direction",
+           "--aligner" = "aligner", "--tealn-extra" = "tealn_extra",
            "--min-identity" = "min_identity", "--min-aln-len" = "min_aln_len",
            "--min-chain" = "min_chain", "--chain-break" = "chain_break",
            "--seed-freq" = "seed_freq", "--fastga-extra" = "fastga_extra",
@@ -123,6 +130,12 @@ parse_args <- function(a) {
   if (!identical(o$seed_freq, "auto")) o$seed_freq <- as.integer(o$seed_freq)
   for (n in c("chunk_size", "min_identity", "min_score")) o[[n]] <- as.numeric(o[[n]])
   if (!o$direction %in% c("genome-lib", "lib-genome")) stop("--direction must be genome-lib or lib-genome")
+  if (!o$aligner %in% c("fastga", "tealn")) stop("--aligner must be fastga or tealn")
+  if (o$aligner == "tealn") {
+    if (o$direction != "genome-lib") stop("--aligner tealn works only with --direction genome-lib")
+    miss <- c("TEaln", "tenote_trimpaf"); miss <- miss[Sys.which(miss) == ""]
+    if (length(miss)) stop("--aligner tealn needs on PATH: ", paste(miss, collapse = ", "))
+  }
   sc <- as.numeric(strsplit(o$scoring, ",")[[1]])
   if (length(sc) != 4) stop("--scoring needs 4 comma separated numbers")
   o$scoring_v <- c(MA = sc[1], MI = sc[2], GO = sc[3], GE = sc[4])
@@ -168,7 +181,7 @@ split_genome <- function(genome, wd, chunk_size) {
 check_workdir <- function(o) {
   fp_file <- file.path(o$workdir, "run_fingerprint.txt")
   finfo <- function(f) { i <- file.info(f); sprintf("%s|%.0f|%s", f, i$size, format(i$mtime)) }
-  bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF"))
+  bins <- Sys.which(c("FastGA", "GIXmake", "FasTAN", "ALNtoPAF", if (o$aligner == "tealn") "TEaln"))
   keep <- setdiff(names(o), c("threads", "jobs", "keep", "colorblind", "workdir", "out", "pantera", "pantera_stats", "pantera_domains"))
   opts <- vapply(keep, function(n) paste(format(o[[n]]), collapse = ","), "")
   fp <- c(paste("genome", finfo(o$genome)), paste("library", finfo(o$library)),
@@ -264,9 +277,29 @@ process_chunk <- function(fa, o, lib_gdb, threads) {
   # rebuilding the shared library index).
   trimmed <- paste0(base, ".trim.tsv")
   fast_trim <- nzchar(Sys.which("tenote_trimpaf"))
+  if (o$aligner == "tealn" && !have(ok_trim, trimmed)) {
+    # TEaln: PAF with =/X CIGAR straight from the chunk's FASTA and the
+    # library's FASTA (genome = query, consensus = target, as ALNtoPAF gives
+    # for genome-lib), trimmed and re-scored as it streams out
+    step(sprintf("TEaln search (%d threads), trimmed on the fly by tenote_trimpaf", threads))
+    sc <- o$scoring_v
+    st <- paste0(base, ".tealn.status"); tlog <- paste0(base, ".tealn.log")
+    cmd <- sprintf("{ TEaln -c -T%d -P%s %s %s %s 2> %s; echo $? > %s; } | tenote_trimpaf %s > %s",
+                   threads, shQuote(cdir), o$tealn_extra, shQuote(fa),
+                   shQuote(file.path(o$workdir, "library", "TElib.fa")), shQuote(tlog), shQuote(st),
+                   paste(c("-m", sc[["MA"]], "-x", sc[["MI"]], "-o", sc[["GO"]], "-e", sc[["GE"]],
+                           "-s", o$min_score, "-l", o$min_frag), collapse = " "), shQuote(trimmed))
+    rc <- system(cmd)
+    ast <- suppressWarnings(as.integer(readLines(st, warn = FALSE))); unlink(st)
+    if (length(ast) != 1 || is.na(ast) || ast != 0)
+      stop(basename(base), ": TEaln failed (exit ", ast, "); last lines of ", tlog, ":\n",
+           paste0("    ", tail(readLines(tlog, warn = FALSE), 15), collapse = "\n"), call. = FALSE)
+    if (rc != 0) stop("tenote_trimpaf failed on the output of TEaln")
+    file.create(ok_trim)
+  }
   skip_search <- have(ok_aln, aln) || have(ok_paf, paf) || have(ok_trim, trimmed)
   if (skip_search) {
-    step("FastGA search already done, reusing it")
+    if (o$aligner != "tealn") step("FastGA search already done, reusing it")
   } else {
   step(sprintf("GIXmake genome index (%d threads)", threads))
   run_retry("GIXmake", function(t) c(sprintf("-T%d", t), paste0("-P", cdir), gdb),
@@ -426,6 +459,7 @@ main <- function() {
   msg("tenote: genome=", o$genome, " library=", o$library, " direction=", o$direction)
   check_workdir(o)
   lib_gdb <- prepare_library(o$library, o$workdir)
+  if (o$aligner == "tealn") o$seed_freq <- NA_integer_      # a FastGA option
   if (identical(o$seed_freq, "auto")) {
     if (o$direction == "genome-lib") {
       sf_file <- file.path(o$workdir, "library", "seed_freq.txt")

@@ -66,6 +66,25 @@ tenote -g genome.fa.gz -l TElib.fa -o out/myGenome -t 32 \
 Library headers should be `name#Class/Family`, as in RepeatModeler, Pantera
 or Dfam exports.
 
+### Searching with TEaln instead of FastGA (experimental)
+
+```bash
+tenote -g genome.fa.gz -l TElib.fa -o out/myGenome --aligner tealn
+```
+
+`--aligner tealn` replaces the FastGA search (GIXmake, FastGA, ALNtoPAF) by
+TEaln of [FasTEA](https://github.com/c-zhou/FASTEA), an aligner written for
+TE libraries (spaced seeds, banded X-drop extension). Everything after the
+search is unchanged: TEaln's alignments are re-scored, trimmed, chained and
+resolved like FastGA's, and tandem repeats still come from FasTAN.
+`install_deps.sh` builds TEaln; `tenote_trimpaf` is required. The FastGA
+options (`--seed-freq`, `--min-identity`, `--direction`, ...) have no effect;
+`--tealn-extra '-n 3'` passes options to TEaln. tenote's `--scoring` and
+`--min-score` still decide which alignments are kept: TEaln itself scores
+with 1,1,3,1 and reports alignments from score 30, so `--scoring 1,1,3,1
+--min-score 30` keeps all it finds (more old copies, somewhat more false
+hits).
+
 ### With a panteraGA run folder (`-p`)
 
 ```bash
