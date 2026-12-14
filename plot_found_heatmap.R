@@ -20,7 +20,8 @@
 # each box holds its share of everything tenote missed (RM bases not covered,
 # or with --metric hits RM hits not found), so the boxes add up to 100%.
 # Colour runs from 0 to the largest box; the row/column totals are drawn at
-# the darkest colour.
+# the darkest colour.  The totals also give the miss rate of the whole row or
+# column: what tenote missed of the RepeatMasker bases (or hits) in it.
 #
 # Options:
 #   -t, --tenote FILE   tenote PREFIX.te.tsv
@@ -137,17 +138,20 @@ main <- function() {
   base <- sub("\\.(png|pdf)$", "", o$out, ignore.case = TRUE)
   ext <- if (grepl("\\.pdf$", o$out, ignore.case = TRUE)) ".pdf" else ".png"
   out2 <- paste0(base, "_missed", ext)
+  dir.create(dirname(o$out), showWarnings = FALSE, recursive = TRUE)
   fwrite(g[, .(divergence = div_bin, length = len_bin, rm_hits = hits,
                rm_mb = round(mb, 3), pct_found = round(pct, 1),
                missed_hits = miss_hits, missed_mb = round(miss_mb, 3),
-               pct_of_all_missed = round(pct_missed, 2))],
+               pct_of_all_missed = round(pct_missed, 2), miss_rate = round(100 - pct, 1))],
          paste0(base, ".tsv"), sep = "\t")
 
   fam <- if (o$same_family) " (same family)" else ""
   what <- paste0(if (o$metric == "bp") "% of RepeatMasker bases covered by tenote"
                  else "% of RepeatMasker hits covered >= 50% by tenote", fam)
   what2 <- paste0(if (o$metric == "bp") "Where tenote's missed RepeatMasker bases are: % of all missed bases"
-                  else "Where tenote's missed RepeatMasker hits are: % of all missed hits", fam)
+                  else "Where tenote's missed RepeatMasker hits are: % of all missed hits", fam,
+                  if (o$metric == "bp") ".  Totals: also the miss rate, missed / RepeatMasker bases of that row or column"
+                  else ".  Totals: also the miss rate, missed / RepeatMasker hits of that row or column")
   fmt_mb <- function(mb) ifelse(mb >= 10, sprintf("%.0f", mb), ifelse(mb >= 0.1, sprintf("%.1f", mb), sprintf("%.2f", mb)))
   fmt_n <- function(n) format(n, big.mark = ",", trim = TRUE)
   fmt_pct <- function(x) ifelse(x > 0 & x < 0.5, "<1%", sprintf("%.0f%%", x))
@@ -196,6 +200,8 @@ main <- function() {
                            ifelse(mb >= 0.001, sprintf("%.1f kb", mb * 1e3), sprintf("%.0f bp", mb * 1e6)))
   miss_lab <- if (o$metric == "bp") sprintf("%s\n%s missed", fmt_pct(g$pct_missed), fmt_size(g$miss_mb))
               else sprintf("%s\n%s hits missed", fmt_pct(g$pct_missed), fmt_n(g$miss_hits))
+  # totals: also the miss rate of the whole row or column (missed / its RM bases or hits)
+  miss_lab <- ifelse(g$margin, sprintf("%s\nmiss rate %.0f%%", miss_lab, 100 - g$pct), miss_lab)
   draw(g$pct_missed, c(0, cmax),
        c("#fdf4ec", "#fbdcc0", "#f7b98a", "#f0915a", "#dd6a2f", "#b44a17", "#7c2f0b"),
        if (o$metric == "bp") "% of missed\nbases" else "% of missed\nhits",

@@ -388,4 +388,5 @@ grid is also written as `<out>.tsv`.
 A second plot, `<out>_missed.png`, uses the same grid to show where the misses
 are: each box holds its share of everything tenote missed (RepeatMasker bases
 not covered, or hits not found with `--metric hits`), so the boxes add up to
-100%.
+100%. The totals in the margins also give the miss rate of the whole row
+or column: the part of its RepeatMasker bases (or hits) that tenote missed.
